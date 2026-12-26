@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { classifySessionNoise, shouldHarvestCwd } from '../core/noise.mjs';
 import { deriveProjectName, normalizeFsPath } from '../core/paths.mjs';
 import { isPathExcluded, sanitizeTitle } from '../core/privacy.mjs';
 import { formatLocalDay, isTimestampInRange, normalizeTimestampMs } from '../core/time.mjs';
@@ -26,7 +27,7 @@ function extractTextFromUserContent(content) {
   return '';
 }
 
-function parseDshSessionFile(zstdPath, { startMs, endMs, privacy }) {
+function parseDshSessionFile(zstdPath, { startMs, endMs, privacy, includeWorkers = false }) {
   if (typeof zlib.zstdDecompressSync !== 'function') {
     return { gapCode: 'UNSUPPORTED_RUNTIME', observation: null, cwd: null };
   }
@@ -89,23 +90,35 @@ function parseDshSessionFile(zstdPath, { startMs, endMs, privacy }) {
   }
 
   if (cwd && isPathExcluded(cwd, privacy.excludePaths)) {
-    return { gapCode: null, observation: null, cwd: null };
+    return { gapCode: null, observation: null, cwd: null, filteredWorker: false };
   }
 
-  const chosenLabel = sanitizeTitle(latestTitle || inRangeUserText || firstUserText || 'dsh 会话', {
+  const rawLabel = latestTitle || inRangeUserText || firstUserText || 'dsh 会话';
+  const noise = classifySessionNoise({ title: rawLabel, preview: firstUserText, cwd });
+  if (noise.kind === 'utility') {
+    return { gapCode: null, observation: null, cwd: null, filteredWorker: false };
+  }
+
+  const harvestableCwd = shouldHarvestCwd(cwd, noise.kind) ? cwd : null;
+  if (noise.kind === 'orchestrated_worker' && !includeWorkers) {
+    return { gapCode: null, observation: null, cwd: harvestableCwd, filteredWorker: true };
+  }
+
+  const chosenLabel = sanitizeTitle(rawLabel, {
     maxLength: 140,
     redactPatterns: privacy.redactPatterns,
     redactPrivateIps: privacy.redactPrivateIps,
   });
 
   if (!chosenLabel) {
-    return { gapCode: null, observation: null, cwd };
+    return { gapCode: null, observation: null, cwd: harvestableCwd, filteredWorker: false };
   }
 
   const projectName = cwd ? deriveProjectName(cwd) : 'general';
   return {
     gapCode: null,
-    cwd,
+    cwd: harvestableCwd,
+    filteredWorker: false,
     observation: {
       objectKey: `dsh:session:${sessionId}`,
       generation: String(lastInRangeTime),
@@ -147,6 +160,8 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
   const observations = [];
   const discoveredCwds = new Set();
   const gapCodes = new Set();
+  const includeWorkers = Boolean(config.includeOrchestratedWorkers);
+  let filteredWorkers = 0;
 
   let projectDirs;
   try {
@@ -189,8 +204,9 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
       // Fast pre-filter: a session file untouched before startMs cannot contain events inside [startMs, endMs)
       if (stat.mtimeMs < startMs) continue;
 
-      const parsed = parseDshSessionFile(zstdPath, { startMs, endMs, privacy });
+      const parsed = parseDshSessionFile(zstdPath, { startMs, endMs, privacy, includeWorkers });
       if (parsed.gapCode) gapCodes.add(parsed.gapCode);
+      if (parsed.filteredWorker) filteredWorkers++;
       if (parsed.cwd) discoveredCwds.add(parsed.cwd);
       if (parsed.observation) {
         const obs = parsed.observation;
@@ -207,6 +223,7 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
     label,
     status: firstGap ? 'partial' : 'ok',
     gapCode: firstGap,
+    filteredWorkers,
     observations,
     discoveredCwds: [...discoveredCwds],
   };

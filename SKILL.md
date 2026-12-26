@@ -9,7 +9,7 @@ description: >-
 
 # daytrace — 本地工作账本与日报/周报技能
 
-`daytrace` 用零依赖的本地脚本扫描本机 Git 仓库与多款 AI Agent（Codex / WorkBuddy / dsh / Claude Code 等）的轻量索引，沉淀到本地 SQLite 工作账本，再由你（Agent）帮用户做极低摩擦的线下补录与汇报润色。
+`daytrace` 用零依赖的本地脚本扫描本机 Git 仓库与多款 AI Agent（Orca / Codex / Antigravity / WorkBuddy / dsh / Claude Code）的轻量索引，自动折叠 Orca 派发子 Worker 与内部工具噪音，沉淀到本地 SQLite 工作账本，再由你（Agent）帮用户做极低摩擦的线下补录与汇报润色。
 
 ## 核心铁律（绝不违反）
 

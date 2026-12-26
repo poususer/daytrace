@@ -112,6 +112,7 @@ export function scanRange({
           status: res.status,
           gapCode: res.gapCode,
           fetched: (res.observations || []).length,
+          filteredWorkers: res.filteredWorkers || 0,
           ...ingest,
         });
       }

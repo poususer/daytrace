@@ -11,17 +11,20 @@
 - **单一事实源的本地账本**：数据按操作系统规范存于本机私密目录（Windows `%LOCALAPPDATA%\daytrace\`），支持 `work` / `personal` 多账本物理隔离；周报/月报直接回查确认过的事实与更正记录，拒绝层层总结失真。
 - **断网/零模型可用 + 双重隐私门禁**：前置路径黑名单与密钥脱敏在脚本层物理拦截；断网时内置离线模板照样出稿，联网润色时仅向 Agent 吐出 `<3KB` 的极简脱敏材料包。
 
-## 已内置数据源（v0.1）
+## 已内置数据源（v0.2）
 
 | 数据源 | 读取方式 | 说明 |
 |---|---|---|
 | **Git 多仓库** | `git log --shortstat` + 可选工作区状态 | 支持手动配置仓库 + **从活跃 Agent 会话的 `cwd` 自动发现 `.git` 根** |
-| **Codex** | 只读 `~/.codex/state_5.sqlite` (`threads`) | 1 条 SQL 秒出，不解压历史大包 |
+| **Orca** | 只读 `bot-items.sqlite`（`items` + `item_links`） | 直接采集任务级事项、PR 关联与结单备注；**默认自动折叠 Orca 派发出来的底层 Worker 噪音，避免重复计数** |
+| **Codex** | 只读 `~/.codex/state_5.sqlite` (`threads`) | 1 条 SQL 秒出，自动过滤 Orca 子 Worker 但保留其仓库路径用于 Git 自动发现 |
+| **Antigravity (反重力)** | 只读 `conversation_summaries.db`（双安装自动去重） | 自动剔除临时目录/暖机脚本/分支命名等内部工具调用 |
 | **WorkBuddy / WorkBuddy AI** | 只读 `~/.workbuddy[-ai]/workbuddy.db` (`sessions`) | 双安装独立隔离识别 |
 | **dsh (DeepSeek Harness)** | 按 `mtime` 预过滤 + 原生 zstd 解压 `session.v4.jsonl.zstd` | 抽取标题与当日用户意图 |
 | **Claude Code** | 只读 `~/.claude/history.jsonl` | 按会话聚合并过滤路径 |
 
-> 后续版本规划：Orca、Antigravity、Cursor、OpenCode 等适配器（所有适配器均为 `src/adapters/*.mjs` 独立小文件，欢迎 PR）。
+> 后续版本规划：Cursor、OpenCode、Gemini CLI 等社区适配器（所有适配器均为 `src/adapters/*.mjs` 独立小文件，欢迎 PR）。
+> 若确实希望查看被折叠的 Orca 底层 Worker 会话，可在账本 `config.json` 中将对应适配器的 `includeOrchestratedWorkers` 设为 `true`。
 
 ## 快速开始
 

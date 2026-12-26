@@ -39,8 +39,10 @@ test('full CLI journey: init -> note -> today -> confirm -> correct -> report(te
     // Disable external host adapters in config so test stays 100% isolated from developer machine
     const cfgPath = path.join(initOut.bookDir, 'config.json');
     const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfg.adapters.orca.enabled = false;
     cfg.adapters.codex.enabled = false;
     cfg.adapters.workbuddy.enabled = false;
+    cfg.adapters.antigravity.enabled = false;
     cfg.adapters.dsh.enabled = false;
     cfg.adapters['claude-code'].enabled = false;
     fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');

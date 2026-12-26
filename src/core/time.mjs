@@ -80,7 +80,11 @@ export function normalizeTimestampMs(value) {
     if (/^\d+$/.test(trimmed)) {
       return normalizeTimestampMs(Number(trimmed));
     }
-    const parsed = Date.parse(trimmed);
+    // Handle Go/SQLite nanosecond datetime strings like "2026-12-25 21:49:45.7242991+00:00"
+    const normalizedIso = trimmed
+      .replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, '$1T$2')
+      .replace(/(\.\d{3})\d+/, '$1');
+    const parsed = Date.parse(normalizedIso);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;

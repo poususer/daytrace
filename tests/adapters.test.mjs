@@ -6,10 +6,12 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import zlib from 'node:zlib';
+import * as antigravity from '../src/adapters/antigravity.mjs';
 import * as claudeCode from '../src/adapters/claude-code.mjs';
 import * as codex from '../src/adapters/codex.mjs';
 import * as dsh from '../src/adapters/dsh.mjs';
 import * as gitAdapter from '../src/adapters/git.mjs';
+import * as orca from '../src/adapters/orca.mjs';
 import * as workbuddy from '../src/adapters/workbuddy.mjs';
 import { dayRangeMs } from '../src/core/time.mjs';
 
@@ -241,6 +243,161 @@ test('git adapter auto-discovers repo from CWD, attributes only self commits, an
     assert.equal(commits.length, 1);
     assert.equal(commits[0].label, 'feat(core): 支持流式解析');
     assert.equal(dirties.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('codex adapter filters Orca dispatched workers by default while still harvesting valid project CWD', () => {
+  const dir = makeTempDir('daytrace-codex-worker-');
+  try {
+    const dbPath = path.join(dir, 'state_5.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        cwd TEXT,
+        title TEXT,
+        preview TEXT,
+        git_branch TEXT,
+        originator TEXT,
+        updated_at_ms INTEGER,
+        archived INTEGER DEFAULT 0
+      );
+    `);
+
+    const day = '2026-12-26';
+    const { startMs, endMs } = dayRangeMs(day);
+    const inDay = startMs + 3600 * 1000;
+    const repoCwd = path.join(dir, 'gem-trade');
+
+    const insert = db.prepare(
+      `INSERT INTO threads (id, cwd, title, preview, git_branch, originator, updated_at_ms, archived)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0)`
+    );
+    insert.run(
+      'w-1',
+      repoCwd,
+      'You are working inside Orca, a multi-agent IDE. You are a dispatched worker...',
+      'worker preview',
+      'feat/x',
+      'orca_desktop',
+      inDay
+    );
+    insert.run('u-1', repoCwd, '直接讨论缓存设计', 'preview', 'main', 'Codex Desktop', inDay);
+    db.close();
+
+    const filtered = codex.scan({ startMs, endMs, config: { dbPath } });
+    assert.equal(filtered.observations.length, 1);
+    assert.equal(filtered.observations[0].label, '直接讨论缓存设计');
+    assert.equal(filtered.filteredWorkers, 1);
+    // Worker's valid project CWD is still harvested for Git repo auto-discovery
+    assert.ok(filtered.discoveredCwds.includes(repoCwd));
+
+    // When opt-in enabled, worker thread is included
+    const included = codex.scan({
+      startMs,
+      endMs,
+      config: { dbPath, includeOrchestratedWorkers: true },
+    });
+    assert.equal(included.observations.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('orca adapter reads bot-items.sqlite, infers project from PR link, and skips cancelled items', () => {
+  const dir = makeTempDir('daytrace-orca-');
+  try {
+    const dbPath = path.join(dir, 'bot-items.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE items (
+        uid TEXT PRIMARY KEY,
+        number INTEGER,
+        title TEXT,
+        status TEXT,
+        close_note TEXT,
+        created_at INTEGER,
+        updated_at INTEGER,
+        closed_at INTEGER
+      );
+      CREATE TABLE item_links (
+        item_uid TEXT,
+        kind TEXT,
+        ref TEXT
+      );
+    `);
+
+    const day = '2026-12-26';
+    const { startMs, endMs } = dayRangeMs(day);
+    const inDay = startMs + 5000 * 1000;
+
+    db.prepare(
+      `INSERT INTO items (uid, number, title, status, close_note, created_at, updated_at, closed_at)
+       VALUES ('u1', 145, '默认开启胜率分析并修复暂停栏重叠', 'done', '线上验证通过', ?, ?, ?)`
+    ).run(inDay - 1000, inDay, inDay);
+    db.prepare(
+      `INSERT INTO items (uid, number, title, status, close_note, created_at, updated_at, closed_at)
+       VALUES ('u2', 146, '已取消任务', 'cancelled', NULL, ?, ?, ?)`
+    ).run(inDay, inDay, inDay);
+    db.prepare(`INSERT INTO item_links (item_uid, kind, ref) VALUES ('u1', 'pr', 'poususer/gem-trade#17')`).run();
+    db.prepare(`INSERT INTO item_links (item_uid, kind, ref) VALUES ('u1', 'dispatch', 'ctx_abc')`).run();
+    db.close();
+
+    const res = orca.scan({ startMs, endMs, config: { dbPath } });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.observations.length, 1);
+    assert.equal(res.observations[0].kind, 'orca.item');
+    assert.equal(res.observations[0].projectName, 'gem-trade');
+    assert.match(res.observations[0].detail, /#145/);
+    assert.match(res.observations[0].detail, /gem-trade#17/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('antigravity adapter deduplicates across two DBs, parses nanosecond timestamps, and filters warmup/helper noise', () => {
+  const dir = makeTempDir('daytrace-agy-');
+  try {
+    const db1 = path.join(dir, 'agy1.db');
+    const db2 = path.join(dir, 'agy2.db');
+    const day = '2026-12-26';
+    const { startMs, endMs } = dayRangeMs(day);
+    const isoNano = `${new Date(startMs + 6000 * 1000).toISOString().replace('T', ' ').replace('Z', '1234+00:00')}`;
+    const projUri = `file:///${path.join(dir, 'video-reader').replace(/\\/g, '/')}`;
+    const tempUri = `file:///${path.join(os.tmpdir(), 'orca-quota-warmup-123').replace(/\\/g, '/')}`;
+
+    for (const p of [db1, db2]) {
+      const db = new DatabaseSync(p);
+      db.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT,
+          preview TEXT,
+          step_count INTEGER,
+          last_modified_time TEXT,
+          workspace_uris TEXT,
+          status TEXT,
+          nesting_depth INTEGER,
+          parent_conversation_id TEXT
+        );
+      `);
+      const ins = db.prepare(
+        `INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      ins.run('c-real', '优化字幕抽帧管线', 'preview', 12, isoNano, JSON.stringify([projUri]), 'IDLE', 0, '');
+      ins.run('c-warmup', '', '请用一句话简洁回答', 2, isoNano, JSON.stringify([tempUri]), 'IDLE', 0, '');
+      ins.run('c-branch', '', 'Generate a short git branch name that summarizes the coding task', 1, isoNano, JSON.stringify([projUri]), 'IDLE', 0, '');
+      ins.run('c-sub', '子任务', 'sub', 3, isoNano, JSON.stringify([projUri]), 'IDLE', 1, 'c-real');
+      db.close();
+    }
+
+    const res = antigravity.scan({ startMs, endMs, config: { dbPaths: [db1, db2] } });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.observations.length, 1);
+    assert.equal(res.observations[0].label, '优化字幕抽帧管线');
+    assert.equal(res.observations[0].projectName, 'video-reader');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

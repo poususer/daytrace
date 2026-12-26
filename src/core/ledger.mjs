@@ -35,10 +35,12 @@ export function defaultBookConfig(bookId = 'work') {
       repos: [],
     },
     adapters: {
-      codex: { enabled: true },
-      workbuddy: { enabled: true },
-      dsh: { enabled: true },
-      'claude-code': { enabled: true },
+      orca: { enabled: true },
+      codex: { enabled: true, includeOrchestratedWorkers: false },
+      workbuddy: { enabled: true, includeOrchestratedWorkers: false },
+      antigravity: { enabled: true, includeOrchestratedWorkers: false },
+      dsh: { enabled: true, includeOrchestratedWorkers: false },
+      'claude-code': { enabled: true, includeOrchestratedWorkers: false },
     },
     privacy: {
       excludePaths: [],
@@ -533,7 +535,8 @@ export class Ledger {
       throw new Error(`Observation not found: ${obsId}`);
     }
 
-    const defaultStage = obs.kind === 'git.commit' ? 'committed' : 'explored';
+    const defaultStage =
+      obs.kind === 'git.commit' ? 'committed' : obs.kind === 'orca.item' ? 'note' : 'explored';
     return this.createFact({
       effectiveDay: overrides.effectiveDay || obs.event_day,
       projectName: overrides.projectName || obs.project_name || 'general',

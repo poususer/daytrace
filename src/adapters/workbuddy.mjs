@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { classifySessionNoise, shouldHarvestCwd } from '../core/noise.mjs';
 import { deriveProjectName, normalizeFsPath } from '../core/paths.mjs';
 import { isPathExcluded, sanitizeTitle } from '../core/privacy.mjs';
 import { formatLocalDay, isTimestampInRange, normalizeTimestampMs } from '../core/time.mjs';
@@ -61,6 +62,8 @@ function scanSingleInstall({ installId, installLabel, dbPath, startMs, endMs, co
 
     const observations = [];
     const discoveredCwds = new Set();
+    const includeWorkers = Boolean(config.includeOrchestratedWorkers);
+    let filteredWorkers = 0;
 
     for (const row of rows) {
       if (row.is_background_automation && !config.includeAutomations) continue;
@@ -69,9 +72,16 @@ function scanSingleInstall({ installId, installLabel, dbPath, startMs, endMs, co
 
       const cwd = normalizeFsPath(row.cwd || '');
       if (cwd && isPathExcluded(cwd, privacy.excludePaths)) continue;
-      if (cwd) discoveredCwds.add(cwd);
 
       const rawLabel = row.custom_title || row.title || `${installLabel} 会话`;
+      const noise = classifySessionNoise({ title: rawLabel, cwd });
+      if (noise.kind === 'utility') continue;
+      if (shouldHarvestCwd(cwd, noise.kind)) discoveredCwds.add(cwd);
+      if (noise.kind === 'orchestrated_worker' && !includeWorkers) {
+        filteredWorkers++;
+        continue;
+      }
+
       const title = sanitizeTitle(rawLabel, {
         maxLength: 140,
         redactPatterns: privacy.redactPatterns,
@@ -107,6 +117,7 @@ function scanSingleInstall({ installId, installLabel, dbPath, startMs, endMs, co
       label: installLabel,
       status: 'ok',
       gapCode: null,
+      filteredWorkers,
       observations,
       discoveredCwds: [...discoveredCwds],
     };

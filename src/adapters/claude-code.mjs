@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { classifySessionNoise, shouldHarvestCwd } from '../core/noise.mjs';
 import { deriveProjectName, normalizeFsPath } from '../core/paths.mjs';
 import { isPathExcluded, sanitizeTitle } from '../core/privacy.mjs';
 import { formatLocalDay, isTimestampInRange, normalizeTimestampMs } from '../core/time.mjs';
@@ -58,7 +59,6 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
 
     const projectRoot = normalizeFsPath(obj.project || '');
     if (projectRoot && isPathExcluded(projectRoot, privacy.excludePaths)) continue;
-    if (projectRoot) discoveredCwds.add(projectRoot);
 
     const sessionId = obj.sessionId || `${projectRoot}:${formatLocalDay(ts)}`;
     const existing = sessions.get(sessionId);
@@ -79,7 +79,23 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
   }
 
   const observations = [];
+  const includeWorkers = Boolean(config.includeOrchestratedWorkers);
+  let filteredWorkers = 0;
+
   for (const item of sessions.values()) {
+    const noise = classifySessionNoise({
+      title: item.firstDisplay,
+      cwd: item.projectRoot,
+    });
+    if (noise.kind === 'utility') continue;
+    if (shouldHarvestCwd(item.projectRoot, noise.kind)) {
+      discoveredCwds.add(item.projectRoot);
+    }
+    if (noise.kind === 'orchestrated_worker' && !includeWorkers) {
+      filteredWorkers++;
+      continue;
+    }
+
     const title = sanitizeTitle(item.firstDisplay || 'Claude Code 会话', {
       maxLength: 140,
       redactPatterns: privacy.redactPatterns,
@@ -113,6 +129,7 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
     label,
     status: 'ok',
     gapCode: null,
+    filteredWorkers,
     observations,
     discoveredCwds: [...discoveredCwds],
   };

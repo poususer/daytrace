@@ -77,7 +77,10 @@ function formatTodayHuman(view) {
   const lines = [`=== daytrace (${view.bookId}) · ${view.day} ===`];
   if (view.scan?.sources?.length) {
     const srcText = view.scan.sources
-      .map((s) => `${s.label}:${s.status}${s.gapCode ? `(${s.gapCode})` : ''}[+${s.inserted}/${s.fetched}]`)
+      .map((s) => {
+        const fw = s.filteredWorkers > 0 ? `,折叠worker:${s.filteredWorkers}` : '';
+        return `${s.label}:${s.status}${s.gapCode ? `(${s.gapCode})` : ''}[+${s.inserted}/${s.fetched}${fw}]`;
+      })
       .join(' | ');
     lines.push(`数据源: ${srcText}`);
   }

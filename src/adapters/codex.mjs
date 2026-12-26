@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { classifySessionNoise, shouldHarvestCwd } from '../core/noise.mjs';
 import { deriveProjectName, normalizeFsPath } from '../core/paths.mjs';
 import { isPathExcluded, sanitizeTitle } from '../core/privacy.mjs';
 import { formatLocalDay, isTimestampInRange, normalizeTimestampMs } from '../core/time.mjs';
@@ -54,6 +55,7 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
       cols.has('title') ? 'title' : 'NULL AS title',
       cols.has('preview') ? 'preview' : 'NULL AS preview',
       cols.has('git_branch') ? 'git_branch' : 'NULL AS git_branch',
+      cols.has('originator') ? 'originator' : 'NULL AS originator',
       cols.has('updated_at_ms') ? 'updated_at_ms' : 'NULL AS updated_at_ms',
       cols.has('updated_at') ? 'updated_at' : 'NULL AS updated_at',
       cols.has('created_at_ms') ? 'created_at_ms' : 'NULL AS created_at_ms',
@@ -72,6 +74,8 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
 
     const observations = [];
     const discoveredCwds = new Set();
+    const includeWorkers = Boolean(config.includeOrchestratedWorkers);
+    let filteredWorkers = 0;
 
     for (const row of rows) {
       if (row.archived && !config.includeArchived) continue;
@@ -80,7 +84,23 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
 
       const cwd = normalizeFsPath(row.cwd || '');
       if (cwd && isPathExcluded(cwd, privacy.excludePaths)) continue;
-      if (cwd) discoveredCwds.add(cwd);
+
+      const noise = classifySessionNoise({
+        title: row.title,
+        preview: row.preview,
+        cwd,
+        originator: row.originator,
+      });
+
+      if (noise.kind === 'utility') continue;
+      if (shouldHarvestCwd(cwd, noise.kind)) {
+        discoveredCwds.add(cwd);
+      }
+
+      if (noise.kind === 'orchestrated_worker' && !includeWorkers) {
+        filteredWorkers++;
+        continue;
+      }
 
       const rawLabel = row.title || row.preview || 'Codex 会话';
       const title = sanitizeTitle(rawLabel, {
@@ -106,6 +126,7 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
         meta: {
           threadId: row.id,
           gitBranch: row.git_branch || null,
+          originator: row.originator || null,
         },
         scope: 'private',
       });
@@ -117,6 +138,7 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
       label,
       status: 'ok',
       gapCode: null,
+      filteredWorkers,
       observations,
       discoveredCwds: [...discoveredCwds],
     };

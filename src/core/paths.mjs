@@ -110,6 +110,10 @@ export function deriveProjectName(rawPath) {
   const normalized = normalizeFsPath(rawPath);
   if (!normalized) return 'general';
   const base = path.basename(normalized);
+  if (/^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(base)) {
+    const parent = path.basename(path.dirname(normalized));
+    if (parent) return parent;
+  }
   return base || 'general';
 }
 

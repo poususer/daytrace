@@ -1,6 +1,6 @@
 {
   "name": "daytrace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first work ledger & daily/weekly report Agent Skill for multi-agent developers",
   "license": "LicenseRef-MITNC-1.0",
   "type": "module",
