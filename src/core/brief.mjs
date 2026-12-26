@@ -84,6 +84,10 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
       badLines++;
       continue;
     }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      badLines++;
+      continue;
+    }
 
     // External event feeds MUST explicitly opt in as shareable/reportable or neutral; private events are always dropped
     const vis = String(obj.visibility || obj.scope || 'reportable').toLowerCase();
@@ -305,14 +309,26 @@ export function buildDraftBrief({
   }
 
   const todayDay = formatLocalDay(nowMs);
-  const effStartDay = startDay || endDay || null;
-  const effEndDay = endDay || startDay || null;
+  if ((startDay && !endDay) || (!startDay && endDay)) {
+    throw new Error('Both --from and --to must be provided together.');
+  }
+  if (startDay && endDay && String(startDay) > String(endDay)) {
+    throw new Error(`Invalid date range: --from (${startDay}) must be <= --to (${endDay}).`);
+  }
+  const parsedBudget = maxBytes === undefined || maxBytes === null ? DEFAULT_MAX_BYTES : Number(maxBytes);
+  if (!Number.isFinite(parsedBudget) || parsedBudget < 512) {
+    throw new Error(`Invalid --max-bytes "${maxBytes}". Must be a number >= 512.`);
+  }
+  const budget = Math.floor(parsedBudget);
+
+  const effStartDay = startDay ? String(startDay) : null;
+  const effEndDay = endDay ? String(endDay) : null;
   const hasExplicitRange = Boolean(effStartDay && effEndDay);
   const hasExplicitDay = Boolean(anchorDay);
   const resolvedAnchor = anchorDay || todayDay;
   const ledgerExists = fs.existsSync(getLedgerPath(cfg.bookId, dataRoot));
 
-  // Step 1: Read existing ledger state strictly read-only if it exists
+  // Step 1: Read existing ledger state strictly read-only if it exists (zero writes to SQLite)
   let latestCheckpoint = null;
   let scopedProject = null;
   let scopedFromLiveOnly = false;
@@ -327,12 +343,12 @@ export function buildDraftBrief({
   let factStartDay;
   let factEndDay;
 
-  const openExistingLedger = () => (ledgerExists ? new Ledger(cfg.bookId, dataRoot) : null);
+  const openExistingLedger = () => (ledgerExists ? new Ledger(cfg.bookId, dataRoot, { readOnly: true }) : null);
   const ledger = openExistingLedger();
 
   try {
     if (ledger) {
-      suppressedKeys = ledger.getSuppressedKeys();
+      suppressedKeys = ledger.getSuppressedKeys({ includeConfirmed: true });
       ledgerProjects = ledger.listProjects(resolvedAnchor);
       if (project) {
         try {
@@ -606,7 +622,6 @@ export function buildDraftBrief({
     gaps: live.gaps,
   };
 
-  const budget = Math.max(2048, Number(maxBytes) || DEFAULT_MAX_BYTES);
   let eSeq = 1;
 
   for (const obs of prioritizedObs) {
@@ -630,8 +645,9 @@ export function buildDraftBrief({
     };
 
     basePack.evidence.push(entry);
-    const serializedBytes = Buffer.byteLength(JSON.stringify(basePack), 'utf8');
-    if (serializedBytes > budget && (basePack.evidence.length > 1 || factsOut.length > 0)) {
+    // Reserve 1 byte for CLI trailing newline so compact stdout strictly fits within budget
+    const serializedBytes = Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1;
+    if (serializedBytes > budget) {
       basePack.evidence.pop();
       // Roll back any newly added project reference so orphaned projects never bloat output
       if (projectsOut.length > prevProjectsLen) {
@@ -645,6 +661,12 @@ export function buildDraftBrief({
       continue;
     }
     eSeq++;
+  }
+
+  // Re-verify final byte length in case truncatedEvidenceCount gained a digit (e.g. 9 -> 10)
+  while (basePack.evidence.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+    basePack.evidence.pop();
+    basePack.truncatedEvidenceCount++;
   }
 
   return basePack;

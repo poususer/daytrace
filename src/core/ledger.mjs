@@ -106,14 +106,26 @@ export function writeBookConfig(config, bookId = 'work', dataRoot = getDataRoot(
 }
 
 export class Ledger {
-  constructor(bookId = 'work', dataRoot = getDataRoot()) {
+  constructor(bookId = 'work', dataRoot = getDataRoot(), { readOnly = false } = {}) {
     this.bookId = sanitizeBookId(bookId);
     this.dataRoot = dataRoot;
+    this.readOnly = Boolean(readOnly);
     this.bookDir = getBookDir(this.bookId, this.dataRoot);
     this.dbPath = getLedgerPath(this.bookId, this.dataRoot);
-    ensurePrivateDir(this.bookDir);
-    this.db = new DatabaseSync(this.dbPath);
-    this.initSchema();
+    if (this.readOnly) {
+      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+    } else {
+      ensurePrivateDir(this.bookDir);
+      this.db = new DatabaseSync(this.dbPath);
+      this.initSchema();
+    }
+  }
+
+  hasTable(tableName) {
+    const row = this.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(tableName);
+    return Boolean(row);
   }
 
   close() {
@@ -653,6 +665,7 @@ export class Ledger {
   }
 
   getLatestCheckpoint(scope = 'daily', maxCutoffMs = null) {
+    if (!this.hasTable('checkpoints')) return null;
     if (typeof maxCutoffMs === 'number' && Number.isFinite(maxCutoffMs)) {
       return (
         this.db
@@ -867,13 +880,20 @@ export class Ledger {
     });
   }
 
-  getSuppressedKeys() {
+  getSuppressedKeys({ includeConfirmed = false } = {}) {
     const keys = new Set();
-    for (const row of this.db.prepare(`SELECT source_id, object_key FROM tombstones`).all()) {
-      keys.add(`${row.source_id}::${row.object_key}`);
+    if (this.hasTable('tombstones')) {
+      for (const row of this.db.prepare(`SELECT source_id, object_key FROM tombstones`).all()) {
+        keys.add(`${row.source_id}::${row.object_key}`);
+      }
     }
-    for (const row of this.db.prepare(`SELECT source_id, object_key FROM observations WHERE status = 'ignored'`).all()) {
-      keys.add(`${row.source_id}::${row.object_key}`);
+    if (this.hasTable('observations')) {
+      const sql = includeConfirmed
+        ? `SELECT source_id, object_key FROM observations WHERE status IN ('ignored', 'confirmed')`
+        : `SELECT source_id, object_key FROM observations WHERE status = 'ignored'`;
+      for (const row of this.db.prepare(sql).all()) {
+        keys.add(`${row.source_id}::${row.object_key}`);
+      }
     }
     return keys;
   }
@@ -890,19 +910,24 @@ export class Ledger {
       throw new Error(`Observation not found: ${obsId}`);
     }
 
-    // Idempotent guard: prevent duplicate facts if the same observation is confirmed twice
+    // Idempotent guard: prevent duplicate facts or resurrecting retracted facts on repeated confirm
     if (obs.status === 'confirmed') {
       const existing = this.db
         .prepare(
-          `SELECT f.id AS fact_id, f.current_rev_id AS rev_id, f.work_item_id, f.project_id
+          `SELECT f.id AS fact_id, f.current_rev_id AS rev_id, f.work_item_id, f.project_id, r.retracted
            FROM facts f
            JOIN fact_revisions r ON r.id = f.current_rev_id
-           WHERE r.retracted = 0 AND r.evidence_obs_ids_json LIKE ?
+           WHERE r.evidence_obs_ids_json LIKE ?
            ORDER BY f.created_at DESC
            LIMIT 1`
         )
         .get(`%"${obs.id}"%`);
       if (existing) {
+        if (existing.retracted) {
+          throw new Error(
+            `Observation ${obs.id} was previously confirmed into ${existing.fact_id} and later retracted. Use "note" or "correct" explicitly instead of re-confirming.`
+          );
+        }
         return {
           factId: existing.fact_id,
           revId: existing.rev_id,

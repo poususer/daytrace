@@ -71,7 +71,7 @@ export function initBook({
   if (enableAdapters.length > 0) {
     const validIds = new Set(AGENT_ADAPTERS.map((a) => a.id));
     const normalized = enableAdapters.map((a) => String(a).trim().toLowerCase()).filter(Boolean);
-    const targets = normalized.includes('all') ? [...validIds] : normalized;
+    const targets = normalized.includes('all') ? ['git', ...validIds] : normalized;
     for (const id of targets) {
       if (id === 'git') {
         cfg.git.enabled = true;
@@ -175,6 +175,7 @@ export function setSourceEnabled({ bookId, dataRoot = getDataRoot(), adapterId, 
   const validIds = new Set(AGENT_ADAPTERS.map((a) => a.id));
 
   if (target === 'all') {
+    cfg.git = { ...(cfg.git || {}), enabled: Boolean(enabled) };
     for (const id of validIds) {
       cfg.adapters[id] = { ...(cfg.adapters[id] || {}), enabled: Boolean(enabled) };
     }

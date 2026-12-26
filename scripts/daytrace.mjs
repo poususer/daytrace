@@ -244,7 +244,7 @@ function main() {
         runScan: !flags['no-scan'],
         maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 8192,
       });
-      process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+      process.stdout.write(JSON.stringify(res) + '\n');
       return;
     }
 

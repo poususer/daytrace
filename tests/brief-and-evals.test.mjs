@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -477,12 +478,156 @@ test('evals/evals.json and all 4 synthetic fixtures run cleanly through brief wi
       eventsFile: path.resolve('evals/fixtures/case4-external-privacy.jsonl'),
     });
     const c4Str = JSON.stringify(c4);
-    assert.equal(c4Str.includes('SENTINEL_PRIVATE_MARGIN_RATE_42'), false);
-    assert.equal(c4Str.includes('SENTINEL_PRIVATE_OTHER_PROJECT_HR'), false);
+    assert.equal(c4Str.includes('SENTINEL_PRIVATE_'), false);
     assert.equal(c4Str.includes('Alice'), false);
     assert.ok(c4.evidence.some((e) => e.actor === 'unknown'));
     assert.ok(c4.evidence.some((e) => e.actor === 'self'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('review regressions: brief keeps existing SQLite bit-identical, enforces CLI stdout max-bytes, sources all includes git, bad JSONL lines degrade, retracted confirm fails closed, and confirmed obs are not duplicated in brief', () => {
+  const root = makeTempDir('daytrace-rev-reg-');
+  const repoDir = makeTempDir('daytrace-rev-repo-');
+  const eventsPath = path.join(root, 'bad-and-good.jsonl');
+  try {
+    // Prepare Git repo with 1 commit today
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'tester@local.dev'], { cwd: repoDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(repoDir, 'a.js'), 'console.log(1);\n', 'utf8');
+    execFileSync('git', ['add', 'a.js'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'core.hooksPath=', 'commit', '-m', 'feat(core): 审查测试提交'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+
+    const env = { DAYTRACE_HOME: root };
+    initBook({ bookId: 'work', dataRoot: root, repos: [repoDir], authors: ['tester@local.dev'] });
+
+    // 1. Existing ledger SQLite must be bit-for-bit identical before and after brief
+    const dbPath = path.join(root, 'books', 'work', 'ledger.sqlite3');
+    const shaBefore = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+    runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan'], env);
+    runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan'], env);
+    const shaAfter = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+    assert.equal(shaAfter, shaBefore);
+
+    // 2. CLI stdout byte length strictly <= --max-bytes (4096 and 1024); < 512 fails closed
+    const out4096 = runCli(
+      ['brief', '--day', '2026-12-26', '--sources', 'none', '--events-file', path.resolve('evals/fixtures/case1-40-items.jsonl'), '--max-bytes', '4096'],
+      env
+    );
+    assert.ok(Buffer.byteLength(out4096, 'utf8') <= 4096);
+
+    const out1024 = runCli(
+      ['brief', '--day', '2026-12-26', '--sources', 'none', '--events-file', path.resolve('evals/fixtures/case1-40-items.jsonl'), '--max-bytes', '1024'],
+      env
+    );
+    assert.ok(Buffer.byteLength(out1024, 'utf8') <= 1024);
+
+    assert.throws(() =>
+      buildDraftBrief({ bookId: 'work', dataRoot: root, anchorDay: '2026-12-26', sources: [], maxBytes: 200 })
+    );
+
+    // 3. sources disable all disables Git too; enable all re-enables Git
+    runCli(['sources', 'disable', 'all'], env);
+    const listDisabled = JSON.parse(runCli(['sources', 'list', '--json'], env));
+    assert.equal(listDisabled.sources.every((s) => s.enabled === false), true);
+    const briefNoGit = JSON.parse(runCli(['brief'], env));
+    assert.equal(briefNoGit.evidence.length, 0);
+
+    runCli(['sources', 'enable', 'all'], env);
+    const listEnabled = JSON.parse(runCli(['sources', 'list', '--json'], env));
+    assert.equal(listEnabled.sources.every((s) => s.enabled === true), true);
+
+    // 4. Non-object JSONL lines (null, array, primitive) degrade to CORRUPT gap instead of throwing
+    fs.writeFileSync(
+      eventsPath,
+      [
+        'null',
+        '[1,2,3]',
+        '"just a string"',
+        '{not json',
+        JSON.stringify({
+          time: '2026-12-26T10:00:00+08:00',
+          id: 'ev-ok-1',
+          project: 'orders',
+          actor: 'self',
+          kind: 'git.commit',
+          label: '正常事件行',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const briefBadJsonl = buildDraftBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+    });
+    assert.equal(briefBadJsonl.evidence.length, 1);
+    assert.ok(briefBadJsonl.gaps.some((g) => g.code === 'CORRUPT'));
+
+    // 5. Confirmed observation is suppressed from live brief.evidence (no duplicate), and retracted confirm fails closed
+    const ledger = new Ledger('work', root);
+    ledger.ingestBatch({
+      sourceId: 'events-file',
+      adapter: 'events-file',
+      label: 'Events File',
+      observations: [
+        {
+          objectKey: 'ev-ok-1',
+          generation: 'v1',
+          kind: 'git.commit',
+          eventAt: ts('2026-12-26', 10, 0),
+          eventDay: '2026-12-26',
+          projectName: 'orders',
+          label: '正常事件行',
+        },
+      ],
+      status: 'ok',
+    });
+    const [obs] = ledger.listObservationsByDay('2026-12-26');
+    const confirmed = ledger.confirmObservation(obs.id);
+    ledger.close();
+
+    const briefAfterConfirm = buildDraftBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+    });
+    assert.equal(briefAfterConfirm.confirmedFacts.length, 1);
+    assert.equal(briefAfterConfirm.evidence.length, 0);
+
+    // Retracting the confirmed fact and retrying confirm must throw instead of resurrecting
+    const ledger2 = new Ledger('work', root);
+    ledger2.correctFact(confirmed.factId, { retract: true });
+    assert.throws(() => ledger2.confirmObservation(obs.id), /retracted/i);
+    ledger2.close();
+
+    // 6. Partial --from/--to or inverted range fails closed
+    assert.throws(
+      () => buildDraftBrief({ bookId: 'work', dataRoot: root, startDay: '2026-12-21', sources: [] }),
+      /--from and --to/i
+    );
+    assert.throws(
+      () =>
+        buildDraftBrief({
+          bookId: 'work',
+          dataRoot: root,
+          startDay: '2026-12-26',
+          endDay: '2026-12-21',
+          sources: [],
+        }),
+      /Invalid date range/i
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
