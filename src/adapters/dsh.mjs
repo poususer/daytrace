@@ -200,11 +200,22 @@ export function scan({ startMs, endMs, config = {}, privacy = {}, projectAliases
       } catch {
         continue;
       }
+      if (!stat.isFile()) {
+        gapCodes.add('CORRUPT');
+        continue;
+      }
 
       // Fast pre-filter: a session file untouched before startMs cannot contain events inside [startMs, endMs)
       if (stat.mtimeMs < startMs) continue;
 
-      const parsed = parseDshSessionFile(zstdPath, { startMs, endMs, privacy, includeWorkers });
+      let parsed;
+      try {
+        parsed = parseDshSessionFile(zstdPath, { startMs, endMs, privacy, includeWorkers });
+      } catch (err) {
+        if (err?.code === 'ENOENT') continue;
+        gapCodes.add(err?.code === 'EACCES' || err?.code === 'EPERM' ? 'DENIED' : 'CORRUPT');
+        continue;
+      }
       if (parsed.gapCode) gapCodes.add(parsed.gapCode);
       if (parsed.filteredWorker) filteredWorkers++;
       if (parsed.cwd) discoveredCwds.add(parsed.cwd);

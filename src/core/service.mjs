@@ -83,14 +83,28 @@ export function scanRange({
       const adapterCfg = cfg.adapters?.[adapter.id] || { enabled: true };
       if (adapterCfg.enabled === false) continue;
 
-      const rawResult = adapter.scan({
-        startMs,
-        endMs,
-        config: adapterCfg,
-        privacy: cfg.privacy || {},
-        projectAliases: cfg.projectAliases || {},
-        nowMs,
-      });
+      let rawResult;
+      try {
+        rawResult = adapter.scan({
+          startMs,
+          endMs,
+          config: adapterCfg,
+          privacy: cfg.privacy || {},
+          projectAliases: cfg.projectAliases || {},
+          nowMs,
+        });
+      } catch (err) {
+        rawResult = {
+          sourceId: `${adapter.id}-local`,
+          adapter: adapter.id,
+          label: adapter.label || adapter.id,
+          status: 'partial',
+          gapCode: 'ERROR',
+          error: err?.message || String(err),
+          observations: [],
+          discoveredCwds: [],
+        };
+      }
 
       const list = Array.isArray(rawResult) ? rawResult : [rawResult];
       for (const res of list) {
@@ -120,15 +134,29 @@ export function scanRange({
 
     // 2. Run Git adapter with configured repos + auto-discovered CWDs
     if (cfg.git?.enabled !== false) {
-      const gitRes = GIT_ADAPTER.scan({
-        startMs,
-        endMs,
-        config: cfg.git || {},
-        privacy: cfg.privacy || {},
-        projectAliases: cfg.projectAliases || {},
-        discoveredCwds: [...discoveredCwds],
-        nowMs,
-      });
+      let gitRes;
+      try {
+        gitRes = GIT_ADAPTER.scan({
+          startMs,
+          endMs,
+          config: cfg.git || {},
+          privacy: cfg.privacy || {},
+          projectAliases: cfg.projectAliases || {},
+          discoveredCwds: [...discoveredCwds],
+          nowMs,
+        });
+      } catch (err) {
+        gitRes = {
+          sourceId: 'git-local',
+          adapter: GIT_ADAPTER.id,
+          label: GIT_ADAPTER.label,
+          status: 'partial',
+          gapCode: 'ERROR',
+          error: err?.message || String(err),
+          observations: [],
+          discoveredCwds: [],
+        };
+      }
       const ingest = ledger.ingestBatch({
         sourceId: gitRes.sourceId,
         adapter: gitRes.adapter,
@@ -434,11 +462,18 @@ export function generateReport({
   }
 }
 
-export function searchLedger({ bookId, dataRoot = getDataRoot(), query, project = null, limit = 30 } = {}) {
+export function searchLedger({
+  bookId,
+  dataRoot = getDataRoot(),
+  query,
+  project = null,
+  limit = 30,
+  includeRetracted = false,
+} = {}) {
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
-    const rows = ledger.findFacts(query, { project, limit });
+    const rows = ledger.findFacts(query, { project, limit, includeRetracted });
     return {
       bookId: resolvedBook,
       query,

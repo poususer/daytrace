@@ -10,11 +10,12 @@ const STAGE_LABELS = {
   note: '进展',
 };
 
-function displayProject(row, audience) {
-  if (audience === 'personal') {
-    return row.project_name || '通用';
-  }
-  return row.project_alias || row.project_name || '通用';
+function displayProject(row, audience, privacy = {}) {
+  const raw =
+    audience === 'personal'
+      ? row.project_name || '通用'
+      : row.project_alias || row.project_name || '通用';
+  return audience === 'personal' ? raw : cleanExternalLine(raw, privacy) || '通用';
 }
 
 function cleanExternalLine(text, privacy = {}) {
@@ -54,10 +55,10 @@ function formatFactSentence(row, audience, privacy) {
  * real state progression (including rollbacks & corrections) instead of
  * lossy summary-of-summaries.
  */
-function groupByProjectAndWork(facts, audience) {
+function groupByProjectAndWork(facts, audience, privacy = {}) {
   const byProject = new Map();
   for (const row of facts) {
-    const pName = displayProject(row, audience);
+    const pName = displayProject(row, audience, privacy);
     if (!byProject.has(pName)) byProject.set(pName, new Map());
     const works = byProject.get(pName);
     const wKey = row.work_item_id || row.fact_id;
@@ -81,7 +82,7 @@ export function renderOfflineReport({ period, rangeStart, rangeEnd, audience, fa
     return `【${label}】暂无已确认的可汇报事项。`;
   }
 
-  const grouped = groupByProjectAndWork(facts, audience);
+  const grouped = groupByProjectAndWork(facts, audience, privacy);
   const lines = [];
 
   if (audience === 'wechat') {
@@ -189,7 +190,7 @@ export function buildSanitizedModelPack({ period, rangeStart, rangeEnd, audience
     items.push({
       id: shortId,
       day: f.effective_day,
-      project: displayProject(f, audience),
+      project: displayProject(f, audience, privacy),
       stage: f.stage,
       stageLabel: STAGE_LABELS[f.stage] || f.stage,
       summary: cleanExternalLine(f.summary, privacy),

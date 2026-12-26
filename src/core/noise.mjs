@@ -4,7 +4,6 @@ import { canonicalPathKey } from './paths.mjs';
 
 const ORCA_WORKER_PROMPT_PATTERNS = [
   /^You are working inside Orca,\s*a multi-agent IDE\.\s*You are a dispatched worker\b/i,
-  /^You are working inside Orca,\s*a multi-agent IDE\./i,
   /^\[Orca:\s*your other chats active/i,
   /^\[Orca:\s*if you asked your owner/i,
 ];
@@ -56,10 +55,6 @@ export function classifySessionNoise({ title = '', preview = '', cwd = '', origi
 
   if (isOrcaBotHome(cwd)) {
     return { kind: 'orchestrated_worker', reason: 'orca_bot_home' };
-  }
-
-  if (String(originator || '').toLowerCase() === 'orca_desktop') {
-    return { kind: 'orchestrated_worker', reason: 'orca_originator' };
   }
 
   for (const re of ORCA_WORKER_PROMPT_PATTERNS) {

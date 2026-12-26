@@ -1,7 +1,7 @@
 # daytrace Architecture
 
 ## Overview
-Zero-dependency Node.js (>=22.5) ESM package providing a local-first work ledger CLI (`scripts/daytrace.mjs`) and cross-agent Skill (`SKILL.md`).
+Zero-dependency Node.js (>=22.15) ESM package providing a local-first work ledger CLI (`scripts/daytrace.mjs`) and cross-agent Skill (`SKILL.md`).
 
 ## Module Map
 - `scripts/daytrace.mjs`: Thin CLI entry (`init`, `today`, `scan`, `note`, `confirm`, `ignore`, `correct`, `report`, `find`, `export`, `books`) with human text and `--json` output.

@@ -153,8 +153,8 @@ function showHelp() {
   report [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
          [--audience wechat|feishu|personal] [--format text|pack] [--no-save] [--json]
       生成离线日报/周报/月报（--format pack 输出供 Agent 润色的极简脱敏材料包）
-  find "<关键词>" [--project <名>] [--limit 20] [--json]
-      跨日回查历史决策、踩坑与进展
+  find "<关键词>" [--project <名>] [--limit 20] [--include-retracted] [--json]
+      跨日回查历史决策、踩坑与进展（默认排除已撤回事实）
   export [--period month|week|day] [--day YYYY-MM-DD] [--out <file.md>]
       单向导出个人账本为整洁 Markdown
   books [--json]
@@ -319,13 +319,14 @@ function main() {
         query,
         project: flags.project ? String(flags.project) : null,
         limit: flags.limit ? Number(flags.limit) : 20,
+        includeRetracted: Boolean(flags['include-retracted']),
       });
       printOutput(res, asJson, (r) => {
         if (r.count === 0) return `未找到与 "${r.query}" 相关的记录。`;
         return r.results
           .map(
             (x) =>
-              `- [${x.effective_day} | ${x.project_name} | ${x.stage}] ${x.summary}${
+              `- [${x.effective_day} | ${x.project_name} | ${x.stage}${x.retracted ? ' | 已撤回' : ''}] ${x.summary}${
                 x.qualifier ? `（${x.qualifier}）` : ''
               } (${x.fact_id})`
           )

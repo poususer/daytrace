@@ -6,7 +6,7 @@
 
 ## 为什么做 daytrace？
 
-- **Skill + 零依赖本地脚本**：无需配置额外 API Key、无需安装任何 `npm` 第三方包（基于 Node.js ≥ 22.5 原生 `node:sqlite` 与 `node:zlib` zstd），跨 Windows / macOS / Linux 通吃。
+- **Skill + 零依赖本地脚本**：无需配置额外 API Key、无需安装任何 `npm` 第三方包（基于 Node.js ≥ 22.15 原生 `node:sqlite` 与 `node:zlib` zstd），跨 Windows / macOS / Linux 通吃。
 - **痕迹 ≠ 事实 ≠ 汇报稿**：扫描结果只是待核候选，不替你把 `git commit` 吹成“已验收上线”；线下开会与无代码产出的探索可通过 `note` 一句话纳入。
 - **单一事实源的本地账本**：数据按操作系统规范存于本机私密目录（Windows `%LOCALAPPDATA%\daytrace\`），支持 `work` / `personal` 多账本物理隔离；周报/月报直接回查确认过的事实与更正记录，拒绝层层总结失真。
 - **断网/零模型可用 + 双重隐私门禁**：前置路径黑名单与密钥脱敏在脚本层物理拦截；断网时内置离线模板照样出稿，联网润色时仅向 Agent 吐出 `<3KB` 的极简脱敏材料包。

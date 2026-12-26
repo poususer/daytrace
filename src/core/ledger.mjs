@@ -75,19 +75,23 @@ export function readBookConfig(bookId = 'work', dataRoot = getDataRoot()) {
   const p = getBookConfigPath(bookId, dataRoot);
   const base = defaultBookConfig(bookId);
   if (!fs.existsSync(p)) return base;
+  let user;
   try {
-    const user = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return {
-      ...base,
-      ...user,
-      git: { ...base.git, ...(user.git || {}) },
-      adapters: { ...base.adapters, ...(user.adapters || {}) },
-      privacy: { ...base.privacy, ...(user.privacy || {}) },
-      projectAliases: { ...base.projectAliases, ...(user.projectAliases || {}) },
-    };
-  } catch {
-    return base;
+    user = JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (err) {
+    throw new Error(`Book config "${p}" is unreadable or invalid JSON (refusing to fall back to defaults for privacy safety): ${err.message}`);
   }
+  if (!user || typeof user !== 'object' || Array.isArray(user)) {
+    throw new Error(`Book config "${p}" must be a JSON object.`);
+  }
+  return {
+    ...base,
+    ...user,
+    git: { ...base.git, ...(user.git || {}) },
+    adapters: { ...base.adapters, ...(user.adapters || {}) },
+    privacy: { ...base.privacy, ...(user.privacy || {}) },
+    projectAliases: { ...base.projectAliases, ...(user.projectAliases || {}) },
+  };
 }
 
 export function writeBookConfig(config, bookId = 'work', dataRoot = getDataRoot()) {
@@ -336,6 +340,11 @@ export class Ledger {
       let skippedTombstone = 0;
 
       const checkTomb = this.db.prepare(`SELECT 1 FROM tombstones WHERE source_id = ? AND object_key = ?`);
+      const supersedeOldPending = this.db.prepare(
+        `UPDATE observations
+         SET status = 'superseded'
+         WHERE source_id = ? AND object_key = ? AND generation != ? AND status = 'pending'`
+      );
       const insertObs = this.db.prepare(
         `INSERT OR IGNORE INTO observations
           (id, source_id, adapter, object_key, generation, kind, event_at, event_day, seen_at,
@@ -355,12 +364,13 @@ export class Ledger {
           publicAlias: obs.projectAlias,
         });
 
+        const gen = obs.generation || 'v1';
         const res = insertObs.run(
           newId('obs'),
           sourceId,
           adapter,
           obs.objectKey,
-          obs.generation || 'v1',
+          gen,
           obs.kind,
           obs.eventAt,
           obs.eventDay || formatLocalDay(obs.eventAt),
@@ -373,8 +383,12 @@ export class Ledger {
           obs.scope || 'private',
           expiresAt
         );
-        if (res.changes > 0) inserted++;
-        else skippedDuplicate++;
+        if (res.changes > 0) {
+          inserted++;
+          supersedeOldPending.run(sourceId, obs.objectKey, gen);
+        } else {
+          skippedDuplicate++;
+        }
       }
 
       this.upsertSourceState({ id: sourceId, adapter, label, cursor, status, gapCode });
@@ -392,7 +406,7 @@ export class Ledger {
       : `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug
          FROM observations o
          LEFT JOIN projects p ON p.id = o.project_id
-         WHERE o.event_day = ? AND o.status != 'expired'
+         WHERE o.event_day = ? AND o.status NOT IN ('expired', 'superseded')
          ORDER BY o.event_at ASC, o.id ASC`;
     return status ? this.db.prepare(sql).all(day, status) : this.db.prepare(sql).all(day);
   }
@@ -721,14 +735,18 @@ export class Ledger {
     return this.db.prepare(sql).all(limit);
   }
 
-  findFacts(keyword, { project = null, limit = 30 } = {}) {
+  findFacts(keyword, { project = null, limit = 30, includeRetracted = false } = {}) {
     const q = `%${String(keyword || '').trim()}%`;
     const params = [q, q, q, q, q];
-    let projectClause = '';
+    const extraClauses = [];
+    if (!includeRetracted) {
+      extraClauses.push('r.retracted = 0');
+    }
     if (project) {
-      projectClause = `AND (p.slug = ? OR p.name = ? OR p.public_alias = ?)`;
+      extraClauses.push(`(p.slug = ? OR p.name = ? OR p.public_alias = ?)`);
       params.push(project, project, project);
     }
+    const extraSql = extraClauses.length > 0 ? `AND ${extraClauses.join(' AND ')}` : '';
     params.push(limit);
 
     return this.db
@@ -760,7 +778,7 @@ export class Ledger {
            COALESCE(r.next_step, '') LIKE ? OR
            COALESCE(w.title, '') LIKE ?
          )
-         ${projectClause}
+         ${extraSql}
          ORDER BY f.effective_day DESC, r.recorded_at DESC
          LIMIT ?`
       )
@@ -796,7 +814,7 @@ export class Ledger {
       const res = this.db
         .prepare(
           `DELETE FROM observations
-           WHERE status IN ('pending', 'ignored')
+           WHERE status IN ('pending', 'ignored', 'superseded')
              AND expires_at IS NOT NULL
              AND expires_at <= ?`
         )

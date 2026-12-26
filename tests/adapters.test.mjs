@@ -284,12 +284,14 @@ test('codex adapter filters Orca dispatched workers by default while still harve
       'orca_desktop',
       inDay
     );
+    insert.run('u-orca-direct', repoCwd, '我在 Orca Desktop 直接聊架构', 'preview', 'main', 'orca_desktop', inDay);
     insert.run('u-1', repoCwd, '直接讨论缓存设计', 'preview', 'main', 'Codex Desktop', inDay);
     db.close();
 
     const filtered = codex.scan({ startMs, endMs, config: { dbPath } });
-    assert.equal(filtered.observations.length, 1);
-    assert.equal(filtered.observations[0].label, '直接讨论缓存设计');
+    assert.equal(filtered.observations.length, 2);
+    assert.ok(filtered.observations.some((o) => o.label === '直接讨论缓存设计'));
+    assert.ok(filtered.observations.some((o) => o.label === '我在 Orca Desktop 直接聊架构'));
     assert.equal(filtered.filteredWorkers, 1);
     // Worker's valid project CWD is still harvested for Git repo auto-discovery
     assert.ok(filtered.discoveredCwds.includes(repoCwd));
@@ -300,7 +302,7 @@ test('codex adapter filters Orca dispatched workers by default while still harve
       endMs,
       config: { dbPath, includeOrchestratedWorkers: true },
     });
-    assert.equal(included.observations.length, 2);
+    assert.equal(included.observations.length, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -398,6 +400,39 @@ test('antigravity adapter deduplicates across two DBs, parses nanosecond timesta
     assert.equal(res.observations.length, 1);
     assert.equal(res.observations[0].label, '优化字幕抽帧管线');
     assert.equal(res.observations[0].projectName, 'video-reader');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dsh adapter isolates EISDIR/corrupt session entries without crashing scan', () => {
+  const dir = makeTempDir('daytrace-dsh-err-');
+  try {
+    const day = '2026-12-26';
+    const { startMs, endMs } = dayRangeMs(day);
+    const inDay = startMs + 5000 * 1000;
+
+    // Create a directory where session.v4.jsonl.zstd file is expected (triggers EISDIR if unchecked)
+    const badPath = path.join(dir, 'sessions', '--C-bad--', 'session-bad', 'session.v4.jsonl.zstd');
+    fs.mkdirSync(badPath, { recursive: true });
+
+    // Also create a valid session alongside it
+    const goodDir = path.join(dir, 'sessions', '--C-good--', 'session-good');
+    fs.mkdirSync(goodDir, { recursive: true });
+    const lines = [
+      JSON.stringify({ type: 'session', version: 4, id: 'good', createdAt: inDay - 1000, cwd: path.join(dir, 'good') }),
+      JSON.stringify({ type: 'session/title', seq: 1, time: inDay, data: { title: '正常 dsh 会话' } }),
+    ].join('\n');
+    const zf = path.join(goodDir, 'session.v4.jsonl.zstd');
+    fs.writeFileSync(zf, zlib.zstdCompressSync(Buffer.from(lines, 'utf8')));
+    const mDate = new Date(inDay + 1000);
+    fs.utimesSync(zf, mDate, mDate);
+
+    const res = dsh.scan({ startMs, endMs, config: { dshDir: dir } });
+    assert.equal(res.status, 'partial');
+    assert.equal(res.gapCode, 'CORRUPT');
+    assert.equal(res.observations.length, 1);
+    assert.equal(res.observations[0].label, '正常 dsh 会话');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

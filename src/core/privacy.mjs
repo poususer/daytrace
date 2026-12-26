@@ -124,10 +124,17 @@ export function sanitizeText(rawText, options = {}) {
   }
 
   if (stripPaths) {
-    // Strip Windows drive paths & POSIX absolute user paths before external pack export
+    // Strip Windows drive paths (backslash or forward slash, including spaces before separators/extensions),
+    // UNC paths, home-relative ~/ paths, and common Unix system/user roots before external export.
     const next = text
-      .replace(/[A-Za-z]:\\(?:[^\s"'`<>|]+\\)*[^\s"'`<>|]*/g, '[LOCAL_PATH]')
-      .replace(/(?:\/Users\/|\/home\/)[^\s"'`<>|]+/g, '[LOCAL_PATH]');
+      .replace(
+        /(?:[A-Za-z]:[\\/]|\\\\[^\s\\/"'`<>|]+[\\/])(?:[^\s"'`<>|;,)）\]}]+|\s+(?=[^\s"'`<>|;,)）\]}]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))))+/g,
+        '[LOCAL_PATH]'
+      )
+      .replace(
+        /(?:~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)(?:[^\s"'`<>|;,)）\]}]+|\s+(?=[^\s"'`<>|;,)）\]}]*(?:\/|\.[A-Za-z0-9]{1,8}(?:\b|$))))+/g,
+        '[LOCAL_PATH]'
+      );
     if (next !== text) {
       redacted = true;
       text = next;
