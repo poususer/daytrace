@@ -11,12 +11,15 @@ import {
   ignoreCandidate,
   initBook,
   listBooks,
+  listDailyCheckpoints,
   listProjectContexts,
   listProjects,
+  markDailySent,
   revokeProjectContext,
   scanRange,
   searchLedger,
   setProjectContext,
+  undoDailySent,
 } from '../src/core/service.mjs';
 import { formatLocalDay } from '../src/core/time.mjs';
 
@@ -83,6 +86,9 @@ function formatTodayHuman(view) {
     return JSON.stringify(view.pack, null, 2);
   }
   const lines = [`=== daytrace (${view.bookId}) · ${view.day} ===`];
+  if (view.window?.label) {
+    lines.push(`统计窗口: ${view.window.label}`);
+  }
   if (view.scan?.sources?.length) {
     const srcText = view.scan.sources
       .map((s) => {
@@ -127,6 +133,17 @@ function formatTodayHuman(view) {
     }
   }
 
+  if (view.previousSessionCount > 0) {
+    lines.push('');
+    lines.push(`【上一轮深夜收尾·已自动隔开 (${view.previousSessionCount}，如需捎带可手动 confirm)】`);
+    for (const p of Object.keys(view.previousSessionCandidates || {})) {
+      lines.push(`  [${p}]`);
+      for (const c of view.previousSessionCandidates[p]) {
+        lines.push(`    - (${c.id}) [${c.adapter}/${c.kind}] ${c.label}`);
+      }
+    }
+  }
+
   if (view.waitingItems.length > 0) {
     lines.push('');
     lines.push(`【持续等待中 (${view.waitingItems.length})】`);
@@ -153,7 +170,9 @@ function showHelp() {
   init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>]
       初始化工作账本（支持 work / personal 等多账本隔离）
   today [--book work] [--day YYYY-MM-DD] [--view local|shareable] [--no-scan] [--json]
-      增量扫描今日线索；--view shareable 仅输出已核准可对外分享的材料包
+      零配置智能拉取本轮线索（有上次交稿水位线则接续其后；否则自动按睡眠空白切开昨晚深夜收尾）；指定 --day 则查固定自然日
+  mark-sent [--at <ISO>] [--report-id <rep_id>] [--note "<备注>"] [--undo] [--list] [--json]
+      登记“本次日报已交”水位线（下次 today 自动从这一刻接着算；加 --undo 一键撤回）
   scan [--book work] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD] [--json]
       仅执行多源增量扫描入库
   note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified|rolled_back]
@@ -168,8 +187,8 @@ function showHelp() {
       更正或撤回已确认事实，并自动标记受影响的历史报告
   report [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
          [--audience wechat|feishu|personal] [--reader general|handoff] [--project <项目ID/别名>]
-         [--format text|pack] [--pack-version 1|2] [--no-save] [--json]
-      生成离线日报/周报/月报（--format pack 输出极简脱敏材料包，禁止与 personal 合用）
+         [--format text|pack] [--pack-version 1|2] [--mark-sent] [--no-save] [--json]
+      生成离线日报/周报/月报（--format pack 输出极简脱敏材料包，禁止与 personal 合用；--mark-sent 同时记下交稿水位线）
   context set <project> --phrase "<对外称呼短语>" [--from YYYY-MM-DD] [--json]
       为项目登记本人核准的可对外称呼短语（仅按需使用，支持按生效日演进）
   context disable <project> [--from YYYY-MM-DD] [--json]
@@ -315,10 +334,38 @@ function main() {
     }
 
     if (cmd === 'today') {
-      const day = flags.day ? String(flags.day) : formatLocalDay();
+      const day = flags.day ? String(flags.day) : null;
       const viewMode = flags.view ? String(flags.view) : 'local';
       const res = getDayView({ bookId, day, view: viewMode, runScan: !flags['no-scan'] });
       printOutput(res, asJson, formatTodayHuman);
+      return;
+    }
+
+    if (cmd === 'mark-sent' || cmd === 'checkpoint') {
+      if (flags.undo) {
+        const res = undoDailySent({ bookId });
+        printOutput(res, asJson, (r) =>
+          r.undone ? `已撤回最近一次交稿水位线 (${r.removed.checkpointId}, ${r.removed.cutoffIso})` : '当前没有可撤回的交稿水位线。'
+        );
+        return;
+      }
+      if (flags.list) {
+        const res = listDailyCheckpoints({ bookId, limit: flags.limit ? Number(flags.limit) : 10 });
+        printOutput(res, asJson, (r) => {
+          if (r.checkpoints.length === 0) return '(尚未登记过交稿水位线)';
+          return r.checkpoints
+            .map((c) => `- ${c.checkpointId} | ${c.cutoffIso}${c.note ? ` (${c.note})` : ''}`)
+            .join('\n');
+        });
+        return;
+      }
+      const res = markDailySent({
+        bookId,
+        at: flags.at ? String(flags.at) : null,
+        reportId: flags['report-id'] ? String(flags['report-id']) : null,
+        note: flags.note ? String(flags.note) : null,
+      });
+      printOutput(res, asJson, (r) => `已登记交稿水位线 (${r.checkpointId} @ ${r.cutoffIso})，下次 today 将自动从此时刻接续。`);
       return;
     }
 
@@ -405,6 +452,9 @@ function main() {
       const reader = flags.reader ? String(flags.reader) : 'general';
       const project = flags.project ? String(flags.project) : null;
       const format = flags.format ? String(flags.format) : 'text';
+      if (flags['pack-version'] === true) {
+        throw new Error('Missing value for --pack-version. Expected 1 or 2.');
+      }
       const packVersion = flags['pack-version'] !== undefined ? Number(flags['pack-version']) : 1;
       const res = generateReport({
         bookId,
@@ -417,6 +467,7 @@ function main() {
         project,
         format,
         packVersion,
+        markSent: Boolean(flags['mark-sent']),
         save: !flags['no-save'],
       });
       if (format === 'pack') {

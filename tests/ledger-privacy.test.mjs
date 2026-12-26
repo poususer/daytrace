@@ -917,3 +917,136 @@ test('review regressions: lead line honors redactPatterns, multi-rev context rev
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('zero-config workday window: sleep-gap separates overnight tail, ignores midday meeting gap, and checkpoint watermark rolls seamlessly', async () => {
+  const { detectSleepGapBoundary, parseLocalDay } = await import('../src/core/time.mjs');
+  const { getDayView, listDailyCheckpoints, markDailySent, undoDailySent } = await import('../src/core/service.mjs');
+
+  const ts = (dayStr, h, m) => {
+    const d = parseLocalDay(dayStr);
+    d.setHours(h, m, 0, 0);
+    return d.getTime();
+  };
+
+  // 1. Night-owl schedule (00:12, 01:06 -> sleep -> 09:49, 15:00, 22:30): splits at 09:49
+  const nightOwlNow = ts('2026-12-26', 23, 0);
+  const gap1 = detectSleepGapBoundary(
+    [ts('2026-12-26', 0, 12), ts('2026-12-26', 1, 6), ts('2026-12-26', 9, 49), ts('2026-12-26', 15, 0), ts('2026-12-26', 22, 30)],
+    nightOwlNow
+  );
+  assert.ok(gap1);
+  assert.equal(gap1.gapEndMs, ts('2026-12-26', 9, 49));
+  assert.equal(gap1.tier, 'overnight');
+
+  // 2. Midday 4.5h meeting gap (11:30 -> 16:00) must NOT split morning from afternoon when overnight sleep (23:00 -> 09:00) exists
+  const meetingNow = ts('2026-12-26', 18, 30);
+  const gap2 = detectSleepGapBoundary(
+    [
+      ts('2026-12-25', 23, 0),
+      ts('2026-12-26', 9, 0),
+      ts('2026-12-26', 11, 30),
+      ts('2026-12-26', 16, 0),
+      ts('2026-12-26', 18, 20),
+    ],
+    meetingNow
+  );
+  assert.ok(gap2);
+  assert.equal(gap2.gapEndMs, ts('2026-12-26', 9, 0));
+
+  // 3. Still awake at 01:30 AM before sleeping: continuous workday starts yesterday 10:00
+  const lateNightNow = ts('2026-12-26', 1, 30);
+  const gap3 = detectSleepGapBoundary(
+    [
+      ts('2026-12-25', 1, 0),
+      ts('2026-12-25', 10, 0),
+      ts('2026-12-25', 18, 0),
+      ts('2026-12-25', 23, 40),
+      ts('2026-12-26', 1, 20),
+    ],
+    lateNightNow
+  );
+  assert.ok(gap3);
+  assert.equal(gap3.gapEndMs, ts('2026-12-25', 10, 0));
+
+  // 4. End-to-end getDayView with sleep_gap -> markDailySent -> since_checkpoint -> undoDailySent
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const cfgPath = path.join(root, 'books', 'work', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const ledger = new Ledger('work', root);
+    ledger.ingestBatch({
+      sourceId: 'git-local',
+      adapter: 'git',
+      label: 'Git',
+      observations: [
+        {
+          objectKey: 'c-prev-eve',
+          generation: 'v1',
+          kind: 'git.commit',
+          eventAt: ts('2026-12-25', 17, 0),
+          eventDay: '2026-12-25',
+          projectName: 'gem-trade',
+          label: '昨天下午提交',
+        },
+        {
+          objectKey: 'c-overnight',
+          generation: 'v1',
+          kind: 'git.commit',
+          eventAt: ts('2026-12-26', 1, 6),
+          eventDay: '2026-12-26',
+          projectName: 'gem-trade',
+          label: '凌晨一点深夜收尾',
+        },
+        {
+          objectKey: 'c-today-am',
+          generation: 'v1',
+          kind: 'git.commit',
+          eventAt: ts('2026-12-26', 10, 30),
+          eventDay: '2026-12-26',
+          projectName: 'daytrace',
+          label: '今天上午开工提交',
+        },
+        {
+          objectKey: 'c-today-pm',
+          generation: 'v1',
+          kind: 'git.commit',
+          eventAt: ts('2026-12-26', 18, 0),
+          eventDay: '2026-12-26',
+          projectName: 'daytrace',
+          label: '今天下午提交',
+        },
+      ],
+      status: 'ok',
+    });
+    ledger.close();
+
+    // Without checkpoint: sleep_gap separates 01:06 into previousSessionCandidates, keeps 10:30 & 18:00 in today
+    const view1 = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs: ts('2026-12-26', 22, 0) });
+    assert.equal(view1.window.mode, 'sleep_gap');
+    assert.equal(view1.pendingCount, 2);
+    assert.equal(view1.previousSessionCount, 1);
+    assert.equal(view1.previousSessionCandidates['gem-trade'][0].label, '凌晨一点深夜收尾');
+
+    // Mark sent at yesterday 19:00 -> rolling view from yesterday 19:00 captures 01:06 + 10:30 + 18:00, excludes 17:00
+    markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-25', 19, 0), note: '昨晚交稿' });
+    assert.equal(listDailyCheckpoints({ bookId: 'work', dataRoot: root }).checkpoints.length, 1);
+
+    const view2 = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs: ts('2026-12-26', 22, 0) });
+    assert.equal(view2.window.mode, 'since_checkpoint');
+    assert.equal(view2.pendingCount, 3);
+    assert.equal(view2.previousSessionCount, 0);
+
+    // Undo checkpoint -> reverts cleanly back to sleep_gap mode
+    const undone = undoDailySent({ bookId: 'work', dataRoot: root });
+    assert.equal(undone.undone, true);
+    const view3 = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs: ts('2026-12-26', 22, 0) });
+    assert.equal(view3.window.mode, 'sleep_gap');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

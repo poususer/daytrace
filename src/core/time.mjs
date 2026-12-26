@@ -93,3 +93,102 @@ export function normalizeTimestampMs(value) {
 export function isTimestampInRange(ms, startMs, endMs) {
   return typeof ms === 'number' && Number.isFinite(ms) && ms >= startMs && ms < endMs;
 }
+
+const HOUR_MS = 3600 * 1000;
+
+/**
+ * Compute how many milliseconds [gapStartMs, gapEndMs] overlaps the local overnight band
+ * (22:00 through 09:30 next morning) across the calendar days spanned by the gap.
+ */
+function overnightOverlapMs(gapStartMs, gapEndMs) {
+  if (gapEndMs <= gapStartMs) return 0;
+  let total = 0;
+  const firstDay = addDays(formatLocalDay(gapStartMs), -1);
+  const lastDay = formatLocalDay(gapEndMs);
+
+  let cur = firstDay;
+  for (let guard = 0; guard < 5; guard++) {
+    const startDate = parseLocalDay(cur);
+    startDate.setHours(22, 0, 0, 0);
+    const nextDay = addDays(cur, 1);
+    const endDate = parseLocalDay(nextDay);
+    endDate.setHours(9, 30, 0, 0);
+
+    const lo = Math.max(gapStartMs, startDate.getTime());
+    const hi = Math.min(gapEndMs, endDate.getTime());
+    if (hi > lo) total += hi - lo;
+
+    if (cur === lastDay) break;
+    cur = nextDay;
+  }
+  return total;
+}
+
+/**
+ * Zero-config workday boundary detector based on real human inactivity (sleep) gaps.
+ *
+ * Tier 1: Longest gap >= 4h with >= 2h overlap inside local overnight hours (22:00-09:30).
+ *         Ignores daytime 4h+ meetings/lunches while accurately splitting night-owl schedules
+ *         (e.g. 01:06 -> 09:49 or 03:30 -> 11:30).
+ * Tier 2: If no overnight-overlapping gap exists (e.g. strict night-shift schedule),
+ *         longest continuous gap >= 6h anywhere inside the lookback window.
+ *
+ * Only considers gaps that ended within the last 24h (so stale multi-day gaps never split today's work).
+ */
+export function detectSleepGapBoundary(timestampsMs = [], nowMs = Date.now(), options = {}) {
+  const minOvernightGapMs = (options.minOvernightGapHours ?? 4) * HOUR_MS;
+  const minOvernightOverlapMs = (options.minOvernightOverlapHours ?? 2) * HOUR_MS;
+  const minAnyGapMs = (options.minAnyGapHours ?? 6) * HOUR_MS;
+  const maxSessionSpanMs = (options.maxSessionSpanHours ?? 24) * HOUR_MS;
+
+  const sorted = [...new Set(
+    (timestampsMs || []).filter((t) => typeof t === 'number' && Number.isFinite(t) && t <= nowMs + 60000)
+  )].sort((a, b) => a - b);
+
+  if (sorted.length < 2) return null;
+
+  let bestOvernight = null;
+  let bestAny = null;
+
+  for (let i = 1; i < sorted.length; i++) {
+    const gapStartMs = sorted[i - 1];
+    const gapEndMs = sorted[i];
+    const durationMs = gapEndMs - gapStartMs;
+
+    // Ignore gaps that ended more than 24h before now
+    if (nowMs - gapEndMs > maxSessionSpanMs) continue;
+
+    if (durationMs >= minOvernightGapMs) {
+      const overlap = overnightOverlapMs(gapStartMs, gapEndMs);
+      if (overlap >= minOvernightOverlapMs) {
+        if (
+          !bestOvernight ||
+          durationMs > bestOvernight.durationMs ||
+          (durationMs === bestOvernight.durationMs && gapEndMs > bestOvernight.gapEndMs)
+        ) {
+          bestOvernight = { gapStartMs, gapEndMs, durationMs, tier: 'overnight' };
+        }
+      }
+    }
+
+    if (durationMs >= minAnyGapMs) {
+      if (
+        !bestAny ||
+        durationMs > bestAny.durationMs ||
+        (durationMs === bestAny.durationMs && gapEndMs > bestAny.gapEndMs)
+      ) {
+        bestAny = { gapStartMs, gapEndMs, durationMs, tier: 'long_idle' };
+      }
+    }
+  }
+
+  const chosen = bestOvernight || bestAny;
+  if (!chosen) return null;
+
+  return {
+    gapStartMs: chosen.gapStartMs,
+    gapEndMs: chosen.gapEndMs,
+    gapHours: Number((chosen.durationMs / HOUR_MS).toFixed(1)),
+    tier: chosen.tier,
+  };
+}

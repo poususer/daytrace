@@ -16,7 +16,15 @@ import {
   prepareReportPlan,
   renderOfflineReport,
 } from './reporter.mjs';
-import { dayRangeMs, formatLocalDay, monthRangeDays, rangeDaysMs, weekRangeDays } from './time.mjs';
+import {
+  dayRangeMs,
+  detectSleepGapBoundary,
+  formatLocalDay,
+  monthRangeDays,
+  normalizeTimestampMs,
+  rangeDaysMs,
+  weekRangeDays,
+} from './time.mjs';
 
 export function resolveBookId(requestedBook, dataRoot = getDataRoot()) {
   if (requestedBook) return sanitizeBookId(requestedBook);
@@ -71,13 +79,29 @@ export function scanRange({
   dataRoot = getDataRoot(),
   startDay,
   endDay,
+  startMs: explicitStartMs = null,
+  endMs: explicitEndMs = null,
   nowMs = Date.now(),
 } = {}) {
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
-  const sDay = startDay || formatLocalDay(nowMs);
-  const eDay = endDay || sDay;
-  const { startMs, endMs } = sDay === eDay ? dayRangeMs(sDay) : rangeDaysMs(sDay, eDay);
+  let startMs;
+  let endMs;
+  let sDay;
+  let eDay;
+
+  if (typeof explicitStartMs === 'number' && typeof explicitEndMs === 'number') {
+    startMs = explicitStartMs;
+    endMs = explicitEndMs;
+    sDay = formatLocalDay(startMs);
+    eDay = formatLocalDay(Math.max(startMs, endMs - 1));
+  } else {
+    sDay = startDay || formatLocalDay(nowMs);
+    eDay = endDay || sDay;
+    const r = sDay === eDay ? dayRangeMs(sDay) : rangeDaysMs(sDay, eDay);
+    startMs = r.startMs;
+    endMs = r.endMs;
+  }
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
@@ -196,10 +220,31 @@ export function scanRange({
   }
 }
 
+function groupPendingCandidates(pendingList) {
+  const candidatesByProject = {};
+  for (const obs of pendingList) {
+    const pName = obs.project_alias || obs.project_name || 'general';
+    if (!candidatesByProject[pName]) candidatesByProject[pName] = [];
+    candidatesByProject[pName].push({
+      id: obs.id,
+      projectId: obs.project_id,
+      adapter: obs.adapter,
+      kind: obs.kind,
+      label: obs.label,
+      detail: obs.detail,
+      eventAt: new Date(obs.event_at).toISOString(),
+    });
+  }
+  return candidatesByProject;
+}
+
+const MAX_CHECKPOINT_AGE_MS = 48 * 3600 * 1000;
+const SLEEP_LOOKBACK_MS = 36 * 3600 * 1000;
+
 export function getDayView({
   bookId,
   dataRoot = getDataRoot(),
-  day = formatLocalDay(),
+  day = null,
   runScan = true,
   view = 'local',
   nowMs = Date.now(),
@@ -211,22 +256,63 @@ export function getDayView({
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
-  const scanSummary =
-    runScan && safeView === 'local'
-      ? scanRange({ bookId: resolvedBook, dataRoot, startDay: day, endDay: day, nowMs })
-      : null;
+  const explicitDay = day ? String(day) : null;
+  const resolvedDay = explicitDay || formatLocalDay(nowMs);
+
+  // Peek latest daily checkpoint before scanning when in zero-config rolling mode (no explicit --day)
+  let latestCheckpoint = null;
+  if (!explicitDay) {
+    const probeLedger = new Ledger(resolvedBook, dataRoot);
+    try {
+      const chk = probeLedger.getLatestCheckpoint('daily');
+      if (chk && chk.cutoff_ms <= nowMs && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
+        latestCheckpoint = chk;
+      }
+    } finally {
+      probeLedger.close();
+    }
+  }
+
+  let scanSummary = null;
+  if (runScan && safeView === 'local') {
+    if (explicitDay) {
+      scanSummary = scanRange({
+        bookId: resolvedBook,
+        dataRoot,
+        startDay: explicitDay,
+        endDay: explicitDay,
+        nowMs,
+      });
+    } else if (latestCheckpoint) {
+      scanSummary = scanRange({
+        bookId: resolvedBook,
+        dataRoot,
+        startMs: latestCheckpoint.cutoff_ms,
+        endMs: nowMs + 1,
+        nowMs,
+      });
+    } else {
+      scanSummary = scanRange({
+        bookId: resolvedBook,
+        dataRoot,
+        startMs: nowMs - SLEEP_LOOKBACK_MS,
+        endMs: nowMs + 1,
+        nowMs,
+      });
+    }
+  }
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
     if (safeView === 'shareable') {
-      const reportableFacts = ledger.queryFactsByRange(day, day, {
+      const reportableFacts = ledger.queryFactsByRange(resolvedDay, resolvedDay, {
         onlyReportable: true,
         includeRetracted: false,
       });
       const plan = prepareReportPlan({
         period: 'day',
-        rangeStart: day,
-        rangeEnd: day,
+        rangeStart: resolvedDay,
+        rangeEnd: resolvedDay,
         audience: 'wechat',
         reader: 'general',
         facts: reportableFacts,
@@ -234,12 +320,12 @@ export function getDayView({
       });
       return {
         bookId: resolvedBook,
-        day,
+        day: resolvedDay,
         view: 'shareable',
         pack: buildSanitizedModelPack({
           period: 'day',
-          rangeStart: day,
-          rangeEnd: day,
+          rangeStart: resolvedDay,
+          rangeEnd: resolvedDay,
           audience: 'wechat',
           reader: 'general',
           packVersion: 2,
@@ -250,32 +336,97 @@ export function getDayView({
       };
     }
 
-    const observations = ledger.listObservationsByDay(day);
-    const pending = observations.filter((o) => o.status === 'pending');
-    const facts = ledger.queryFactsByRange(day, day, { onlyReportable: false, includeRetracted: false });
+    let pending = [];
+    let previousSessionPending = [];
+    let factStartDay = resolvedDay;
+    let factEndDay = resolvedDay;
+    let windowInfo;
+
+    const todayRange = dayRangeMs(resolvedDay);
+
+    if (explicitDay) {
+      const observations = ledger.listObservationsByDay(explicitDay);
+      pending = observations.filter((o) => o.status === 'pending');
+      windowInfo = {
+        mode: 'explicit_day',
+        startMs: todayRange.startMs,
+        endMs: todayRange.endMs,
+        startIso: new Date(todayRange.startMs).toISOString(),
+        endIso: new Date(todayRange.endMs).toISOString(),
+        label: `指定日期 ${explicitDay}`,
+      };
+    } else if (latestCheckpoint) {
+      const afterMs = latestCheckpoint.cutoff_ms + 1;
+      pending = ledger.listObservationsByTimeRange(afterMs, nowMs + 1, { status: 'pending' });
+      factStartDay = formatLocalDay(latestCheckpoint.cutoff_ms);
+      factEndDay = resolvedDay;
+      windowInfo = {
+        mode: 'since_checkpoint',
+        checkpointId: latestCheckpoint.id,
+        startMs: latestCheckpoint.cutoff_ms,
+        endMs: nowMs,
+        startIso: new Date(latestCheckpoint.cutoff_ms).toISOString(),
+        endIso: new Date(nowMs).toISOString(),
+        label: '自上次交稿以来',
+      };
+    } else {
+      const lookbackStartMs = nowMs - SLEEP_LOOKBACK_MS;
+      const recentObs = ledger.listObservationsByTimeRange(lookbackStartMs, nowMs + 1);
+      // Exclude synthetic git.dirty scan timestamps when detecting natural sleep gaps
+      const activityTimestamps = recentObs
+        .filter((o) => o.kind !== 'git.dirty')
+        .map((o) => o.event_at);
+      const sleepGap = detectSleepGapBoundary(activityTimestamps, nowMs);
+
+      if (sleepGap) {
+        pending = recentObs.filter((o) => o.status === 'pending' && o.event_at >= sleepGap.gapEndMs);
+        previousSessionPending = recentObs.filter(
+          (o) => o.status === 'pending' && o.event_at < sleepGap.gapEndMs && o.event_at >= todayRange.startMs
+        );
+        factStartDay = formatLocalDay(Math.min(sleepGap.gapEndMs, todayRange.startMs));
+        factEndDay = resolvedDay;
+        windowInfo = {
+          mode: 'sleep_gap',
+          startMs: sleepGap.gapEndMs,
+          endMs: nowMs,
+          startIso: new Date(sleepGap.gapEndMs).toISOString(),
+          endIso: new Date(nowMs).toISOString(),
+          gapStartIso: new Date(sleepGap.gapStartMs).toISOString(),
+          gapHours: sleepGap.gapHours,
+          tier: sleepGap.tier,
+          label: `自动识别本轮开工（已隔开 ${sleepGap.gapHours} 小时静默空白）`,
+        };
+      } else {
+        const observations = ledger.listObservationsByDay(resolvedDay);
+        pending = observations.filter((o) => o.status === 'pending');
+        windowInfo = {
+          mode: 'calendar_day',
+          startMs: todayRange.startMs,
+          endMs: todayRange.endMs,
+          startIso: new Date(todayRange.startMs).toISOString(),
+          endIso: new Date(todayRange.endMs).toISOString(),
+          label: `自然日 ${resolvedDay}`,
+        };
+      }
+    }
+
+    let facts = ledger.queryFactsByRange(factStartDay, factEndDay, {
+      onlyReportable: false,
+      includeRetracted: false,
+    });
+    if (latestCheckpoint && !explicitDay) {
+      facts = facts.filter((f) => f.recorded_at > latestCheckpoint.cutoff_ms || f.effective_day === resolvedDay);
+    }
+
     const waitingWork = ledger.listWorkItems({ status: 'waiting' });
     const staleReports = ledger.listReports({ staleOnly: true, limit: 10 });
-
-    // Group pending candidates by project for low-friction review, keeping projectId explicit
-    const candidatesByProject = {};
-    for (const obs of pending) {
-      const pName = obs.project_alias || obs.project_name || 'general';
-      if (!candidatesByProject[pName]) candidatesByProject[pName] = [];
-      candidatesByProject[pName].push({
-        id: obs.id,
-        projectId: obs.project_id,
-        adapter: obs.adapter,
-        kind: obs.kind,
-        label: obs.label,
-        detail: obs.detail,
-        eventAt: new Date(obs.event_at).toISOString(),
-      });
-    }
+    const candidatesByProject = groupPendingCandidates(pending);
+    const previousSessionCandidates = groupPendingCandidates(previousSessionPending);
 
     const externalCheck = prepareReportPlan({
       period: 'day',
-      rangeStart: day,
-      rangeEnd: day,
+      rangeStart: factStartDay,
+      rangeEnd: factEndDay,
       audience: 'wechat',
       reader: 'general',
       facts: facts.filter((f) => f.visibility === 'reportable'),
@@ -284,11 +435,14 @@ export function getDayView({
 
     return {
       bookId: resolvedBook,
-      day,
+      day: resolvedDay,
       view: 'local',
+      window: windowInfo,
       scan: scanSummary,
       pendingCount: pending.length,
       candidatesByProject,
+      previousSessionCount: previousSessionPending.length,
+      previousSessionCandidates,
       confirmedFacts: facts.map((f) => ({
         factId: f.fact_id,
         workItemId: f.work_item_id,
@@ -473,6 +627,8 @@ export function generateReport({
   format = 'text',
   packVersion = 1,
   save = true,
+  markSent = false,
+  nowMs = Date.now(),
 } = {}) {
   const safeAudience = normalizeAudience(audience);
   const safeReader = normalizeReader(reader);
@@ -483,6 +639,12 @@ export function generateReport({
   }
   if (format !== 'text' && format !== 'pack') {
     throw new Error(`Invalid format "${format}". Expected "text" or "pack".`);
+  }
+  if (markSent && format === 'pack') {
+    throw new Error('Cannot combine --mark-sent with --format pack. Polish and send first, then run "mark-sent".');
+  }
+  if (markSent && (period !== 'day' || safeAudience === 'personal')) {
+    throw new Error('--mark-sent is only valid for external daily reports (period=day, audience=wechat|feishu).');
   }
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
@@ -578,6 +740,16 @@ export function generateReport({
       });
     }
 
+    let checkpoint = null;
+    if (markSent) {
+      checkpoint = ledger.recordCheckpoint({
+        scope: 'daily',
+        cutoffMs: nowMs,
+        reportId: savedReport?.id || null,
+        note: `report:${safeAudience}:${rangeStart}`,
+      });
+    }
+
     return {
       bookId: resolvedBook,
       period,
@@ -589,7 +761,82 @@ export function generateReport({
       factCount: plan.publishableFacts.length,
       authorCheckItems: plan.authorCheckItems,
       reportId: savedReport?.id || null,
+      checkpointId: checkpoint?.id || null,
       content,
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function markDailySent({
+  bookId,
+  dataRoot = getDataRoot(),
+  at = null,
+  reportId = null,
+  note = null,
+  nowMs = Date.now(),
+} = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const cutoffMs = at !== null && at !== undefined ? normalizeTimestampMs(at) : nowMs;
+  if (!cutoffMs) {
+    throw new Error(`Invalid timestamp for --at: "${at}"`);
+  }
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    const chk = ledger.recordCheckpoint({
+      scope: 'daily',
+      cutoffMs,
+      reportId,
+      note,
+    });
+    return {
+      bookId: resolvedBook,
+      checkpointId: chk.id,
+      cutoffMs: chk.cutoff_ms,
+      cutoffIso: new Date(chk.cutoff_ms).toISOString(),
+      reportId: chk.report_id,
+      note: chk.note,
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function undoDailySent({ bookId, dataRoot = getDataRoot() } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    const removed = ledger.undoLatestCheckpoint('daily');
+    return {
+      bookId: resolvedBook,
+      undone: Boolean(removed),
+      removed: removed
+        ? {
+            checkpointId: removed.id,
+            cutoffMs: removed.cutoff_ms,
+            cutoffIso: new Date(removed.cutoff_ms).toISOString(),
+          }
+        : null,
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function listDailyCheckpoints({ bookId, dataRoot = getDataRoot(), limit = 10 } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      checkpoints: ledger.listCheckpoints({ scope: 'daily', limit }).map((c) => ({
+        checkpointId: c.id,
+        cutoffMs: c.cutoff_ms,
+        cutoffIso: new Date(c.cutoff_ms).toISOString(),
+        reportId: c.report_id,
+        note: c.note,
+      })),
     };
   } finally {
     ledger.close();

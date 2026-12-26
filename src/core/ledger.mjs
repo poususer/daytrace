@@ -15,7 +15,7 @@ import {
 } from './paths.mjs';
 import { assertDayString, formatLocalDay } from './time.mjs';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 function newId(prefix) {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -250,6 +250,18 @@ export class Ledger {
         deleted_at INTEGER NOT NULL,
         PRIMARY KEY (source_id, object_key)
       );
+
+      CREATE TABLE IF NOT EXISTS checkpoints (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL DEFAULT 'daily',
+        cutoff_ms INTEGER NOT NULL,
+        report_id TEXT,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkpoints_scope ON checkpoints(scope, cutoff_ms DESC, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_obs_event_at ON observations(event_at, status);
     `);
 
     // Incremental migration for v1 -> v2 ledgers
@@ -609,6 +621,66 @@ export class Ledger {
          WHERE o.event_day = ? AND o.status NOT IN ('expired', 'superseded')
          ORDER BY o.event_at ASC, o.id ASC`;
     return status ? this.db.prepare(sql).all(day, status) : this.db.prepare(sql).all(day);
+  }
+
+  listObservationsByTimeRange(startMs, endMs, { status = null } = {}) {
+    const sql = status
+      ? `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug
+         FROM observations o
+         LEFT JOIN projects p ON p.id = o.project_id
+         WHERE o.event_at >= ? AND o.event_at < ? AND o.status = ?
+         ORDER BY o.event_at ASC, o.id ASC`
+      : `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug
+         FROM observations o
+         LEFT JOIN projects p ON p.id = o.project_id
+         WHERE o.event_at >= ? AND o.event_at < ? AND o.status NOT IN ('expired', 'superseded')
+         ORDER BY o.event_at ASC, o.id ASC`;
+    return status ? this.db.prepare(sql).all(startMs, endMs, status) : this.db.prepare(sql).all(startMs, endMs);
+  }
+
+  recordCheckpoint({ scope = 'daily', cutoffMs = Date.now(), reportId = null, note = null } = {}) {
+    const id = newId('chk');
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO checkpoints (id, scope, cutoff_ms, report_id, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, scope, Math.round(cutoffMs), reportId || null, note || null, now);
+    return this.db.prepare(`SELECT * FROM checkpoints WHERE id = ?`).get(id);
+  }
+
+  getLatestCheckpoint(scope = 'daily') {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM checkpoints
+           WHERE scope = ?
+           ORDER BY cutoff_ms DESC, created_at DESC, rowid DESC
+           LIMIT 1`
+        )
+        .get(scope) || null
+    );
+  }
+
+  undoLatestCheckpoint(scope = 'daily') {
+    return this.transaction(() => {
+      const latest = this.getLatestCheckpoint(scope);
+      if (!latest) return null;
+      this.db.prepare(`DELETE FROM checkpoints WHERE id = ?`).run(latest.id);
+      return latest;
+    });
+  }
+
+  listCheckpoints({ scope = 'daily', limit = 10 } = {}) {
+    return this.db
+      .prepare(
+        `SELECT * FROM checkpoints
+         WHERE scope = ?
+         ORDER BY cutoff_ms DESC, created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(scope, limit);
   }
 
   ensureWorkItem({ id, projectId, title, status = 'active', strictId = false }) {

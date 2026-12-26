@@ -59,6 +59,11 @@ description: >-
      node <SKILL_DIR>/scripts/daytrace.mjs context set <project> --phrase "<对外称呼短语>"
      ```
      （支持 `context disable` 从指定日停用，或 `context revoke` 全时段隐私撤回。）
+   - **交完日报后登记水位线（零配置跨午夜防重/防漏）**：用户确认“这版已发/交了”时，执行：
+     ```bash
+     node <SKILL_DIR>/scripts/daytrace.mjs mark-sent
+     ```
+     下次运行 `today` 会自动接续在上次交稿时刻之后；若之前未登记过水位线，`today` 会自动按夜间睡眠空白把凌晨深夜收尾折叠到 `previousSessionCandidates`（绝不硬切 0 点，也不需要配置截止时间）。误标时可执行 `mark-sent --undo` 一键撤回。
 
 ### 2. 写周报 / 月报（直接回查事实，绝不拿日报叠日报）
 

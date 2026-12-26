@@ -158,3 +158,33 @@ test('CLI supports context set/list/revoke, today --view shareable, reader hando
     fs.rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test('CLI supports mark-sent / --list / --undo, report --mark-sent, and rejects bare --pack-version', () => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-cli-chk-'));
+  try {
+    const env = { DAYTRACE_HOME: tempHome };
+    const initOut = JSON.parse(runCli(['init', '--book', 'work', '--json'], env));
+    const cfgPath = path.join(initOut.bookDir, 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const chk = JSON.parse(runCli(['mark-sent', '--note', '飞书已交', '--json'], env));
+    assert.ok(chk.checkpointId);
+
+    const listed = JSON.parse(runCli(['mark-sent', '--list', '--json'], env));
+    assert.equal(listed.checkpoints.length, 1);
+    assert.equal(listed.checkpoints[0].note, '飞书已交');
+
+    const undone = JSON.parse(runCli(['mark-sent', '--undo', '--json'], env));
+    assert.equal(undone.undone, true);
+
+    // Bare --pack-version without value must fail closed
+    assert.throws(() =>
+      runCli(['report', '--period', 'day', '--audience', 'wechat', '--format', 'pack', '--pack-version'], env)
+    );
+  } finally {
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  }
+});
