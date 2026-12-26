@@ -1,4 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { AGENT_ADAPTERS, GIT_ADAPTER } from '../adapters/index.mjs';
+import { buildDraftBrief as buildDraftBriefCore } from './brief.mjs';
 import {
   defaultBookConfig,
   Ledger,
@@ -39,6 +43,7 @@ export function initBook({
   repos = [],
   excludePaths = [],
   authors = [],
+  enableAdapters = [],
   setDefault = true,
 } = {}) {
   const safeBook = sanitizeBookId(bookId);
@@ -63,6 +68,21 @@ export function initBook({
   if (authors.length > 0) {
     cfg.git.authors = [...new Set([...(cfg.git.authors || []), ...authors])];
   }
+  if (enableAdapters.length > 0) {
+    const validIds = new Set(AGENT_ADAPTERS.map((a) => a.id));
+    const normalized = enableAdapters.map((a) => String(a).trim().toLowerCase()).filter(Boolean);
+    const targets = normalized.includes('all') ? [...validIds] : normalized;
+    for (const id of targets) {
+      if (id === 'git') {
+        cfg.git.enabled = true;
+        continue;
+      }
+      if (!validIds.has(id)) {
+        throw new Error(`Unknown adapter "${id}". Available: git, ${[...validIds].join(', ')}`);
+      }
+      cfg.adapters[id] = { ...(cfg.adapters[id] || {}), enabled: true };
+    }
+  }
   writeBookConfig(cfg, safeBook, dataRoot);
 
   const ledger = new Ledger(safeBook, dataRoot);
@@ -73,6 +93,115 @@ export function initBook({
     bookDir: getBookDir(safeBook, dataRoot),
     config: cfg,
   };
+}
+
+function detectAdapterPresence(adapterId, adapterCfg = {}) {
+  const home = os.homedir();
+  const appData =
+    process.platform === 'win32'
+      ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+      : process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support')
+        : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+
+  const checkAny = (candidates) => candidates.some((p) => p && fs.existsSync(normalizeFsPath(p)));
+
+  switch (adapterId) {
+    case 'orca': {
+      const base = adapterCfg.dataDir || path.join(appData, 'orca');
+      return checkAny([
+        adapterCfg.dbPath,
+        adapterCfg.sessionDbPath,
+        path.join(base, 'bot-items.sqlite'),
+        path.join(base, 'agent-session-domain.db'),
+      ]);
+    }
+    case 'codex':
+      return checkAny([adapterCfg.dbPath, path.join(home, '.codex', 'state_5.sqlite')]);
+    case 'workbuddy':
+      return checkAny([
+        ...(adapterCfg.dbPaths || []),
+        path.join(home, '.workbuddy', 'workbuddy.db'),
+        path.join(home, '.workbuddy-ai', 'workbuddy.db'),
+      ]);
+    case 'antigravity':
+      return checkAny([
+        ...(adapterCfg.dbPaths || []),
+        path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
+        path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
+      ]);
+    case 'dsh':
+      return checkAny([adapterCfg.sessionsDir, path.join(home, '.dsh', 'sessions')]);
+    case 'claude-code':
+      return checkAny([adapterCfg.historyPath, path.join(home, '.claude', 'history.jsonl')]);
+    default:
+      return false;
+  }
+}
+
+export function listAvailableSources({ bookId, dataRoot = getDataRoot() } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const cfg = readBookConfig(resolvedBook, dataRoot);
+  const sources = [
+    {
+      id: 'git',
+      label: GIT_ADAPTER.label,
+      kind: 'core',
+      enabled: cfg.git?.enabled !== false,
+      detected: true,
+      configuredRepos: (cfg.git?.repos || []).length,
+    },
+    ...AGENT_ADAPTERS.map((adapter) => {
+      const adapterCfg = cfg.adapters?.[adapter.id] || { enabled: false };
+      return {
+        id: adapter.id,
+        label: adapter.label,
+        kind: 'optional-local',
+        enabled: adapterCfg.enabled === true,
+        detected: detectAdapterPresence(adapter.id, adapterCfg),
+      };
+    }),
+  ];
+  return {
+    bookId: resolvedBook,
+    sources,
+  };
+}
+
+export function setSourceEnabled({ bookId, dataRoot = getDataRoot(), adapterId, enabled } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const cfg = readBookConfig(resolvedBook, dataRoot);
+  const target = String(adapterId || '').trim().toLowerCase();
+  const validIds = new Set(AGENT_ADAPTERS.map((a) => a.id));
+
+  if (target === 'all') {
+    for (const id of validIds) {
+      cfg.adapters[id] = { ...(cfg.adapters[id] || {}), enabled: Boolean(enabled) };
+    }
+  } else if (target === 'git') {
+    cfg.git = { ...(cfg.git || {}), enabled: Boolean(enabled) };
+  } else if (validIds.has(target)) {
+    cfg.adapters[target] = { ...(cfg.adapters[target] || {}), enabled: Boolean(enabled) };
+  } else {
+    throw new Error(`Unknown source "${adapterId}". Available: git, ${[...validIds].join(', ')}, all`);
+  }
+
+  writeBookConfig(cfg, resolvedBook, dataRoot);
+  return {
+    bookId: resolvedBook,
+    source: target,
+    enabled: Boolean(enabled),
+  };
+}
+
+export function buildDraftBrief(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return buildDraftBriefCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
 }
 
 export function scanRange({
@@ -111,8 +240,8 @@ export function scanRange({
 
     // 1. Run agent adapters first so active CWDs can auto-discover Git repositories
     for (const adapter of AGENT_ADAPTERS) {
-      const adapterCfg = cfg.adapters?.[adapter.id] || { enabled: true };
-      if (adapterCfg.enabled === false) continue;
+      const adapterCfg = cfg.adapters?.[adapter.id] || { enabled: false };
+      if (adapterCfg.enabled !== true) continue;
 
       let rawResult;
       try {
@@ -231,6 +360,7 @@ function groupPendingCandidates(pendingList) {
       projectId: obs.project_id,
       adapter: obs.adapter,
       kind: obs.kind,
+      actor: obs.actor || 'unknown',
       label: obs.label,
       detail: obs.detail,
       eventAt: new Date(obs.event_at).toISOString(),
@@ -257,6 +387,11 @@ export function getDayView({
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
+  if (safeView === 'shareable' && (cfg.allowExternalExport === false || cfg.bookId === 'personal')) {
+    throw new Error(
+      `Refusing to export book "${cfg.bookId}" via "--view shareable" (book-level privacy guard).`
+    );
+  }
   const explicitDay = day ? String(day) : null;
   const resolvedDay = explicitDay || formatLocalDay(nowMs);
 
@@ -667,6 +802,14 @@ export function generateReport({
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
+  if (
+    (cfg.allowExternalExport === false || cfg.bookId === 'personal') &&
+    (format === 'pack' || safeAudience !== 'personal')
+  ) {
+    throw new Error(
+      `Refusing to export book "${cfg.bookId}" for external audience/pack (book-level privacy guard). Use offline "--audience personal --format text" or "export" instead.`
+    );
+  }
   const resolvedAnchor = anchorDay || todayDay;
 
   let rangeStart = startDay;

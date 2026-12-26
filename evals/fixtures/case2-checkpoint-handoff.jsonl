@@ -1,0 +1,5 @@
+{"time":"2026-12-25T18:29:00+08:00","id":"c2-old","project":"importer-core","actor":"self","kind":"git.commit","label":"fix(import): 交稿前已汇报过的旧配置清理"}
+{"time":"2026-12-25T18:30:00+08:00","id":"c2-boundary","project":"importer-core","actor":"self","kind":"git.commit","label":"fix(import): 18:30 边界提交批量导入重试逻辑"}
+{"time":"2026-12-26T01:20:00+08:00","id":"c2-rollback","project":"importer-core","actor":"self","kind":"external.event","label":"凌晨 01:20 批量导入重试在灰度出现重复入库，已执行回滚"}
+{"time":"2026-12-26T10:15:00+08:00","id":"c2-retest","project":"importer-core","actor":"self","kind":"git.commit","label":"fix(import): 补加幂等键约束，上午仅在本地重测通过，尚未发灰度或线上"}
+{"time":"2026-12-26T11:00:00+08:00","id":"c2-other-proj","project":"importer-legacy","actor":"self","kind":"external.event","label":"同名旧导入工具已完成线上验收并全量发布"}

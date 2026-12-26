@@ -1,24 +1,27 @@
 # daytrace Architecture
 
 ## Overview
-Zero-dependency Node.js (>=22.15) ESM package providing a local-first work ledger CLI (`scripts/daytrace.mjs`) and cross-agent Skill (`SKILL.md`).
+Zero-dependency Node.js (>=22.15) ESM Agent Skill (`SKILL.md` + `references/`) backed by a local-first CLI (`scripts/daytrace.mjs`), SQLite work ledger, and deterministic eval fixtures (`evals/`).
 
 ## Module Map
-- `scripts/daytrace.mjs`: Thin CLI entry (`init`, `today`, `scan`, `note`, `confirm`, `ignore`, `correct`, `report`, `find`, `export`, `books`) with human text and `--json` output.
-- `src/core/paths.mjs`: Platform-standard local data root (`%LOCALAPPDATA%\daytrace` on Windows, Application Support on macOS, XDG on Linux), `DAYTRACE_HOME` override, path canonicalization (`\\?\` stripping, Git root lookup).
-- `src/core/time.mjs`: DST-safe local calendar day half-open intervals, week/month ranges, multi-unit timestamp normalization, and zero-config `detectSleepGapBoundary` (overnight-weighted sleep gap detector).
-- `src/core/privacy.mjs`: Pre-ingestion path exclusion, private key dropping, token/PII redaction, prompt-injection/control-char stripping.
-- `src/core/noise.mjs`: Shared classifier separating direct user sessions, Orca-dispatched workers (folded by default while preserving valid project CWDs for Git discovery), and automated utility/temp runs (dropped completely).
-- `src/core/ledger.mjs`: Single-source-of-truth SQLite (`node:sqlite` WAL, schema v3) per book (`books/<id>/ledger.sqlite3`), transactional ingestion with idempotent `(source_id, object_key, generation)` uniqueness, tombstones, fact revisions, versioned `project_context` phrases (effective-date lookup, disable, full privacy revoke), daily submission `checkpoints` (watermark + undo), strict same-project `--work-id` checks, visibility-matched prior baseline queries, stale report tracking, 30-day pending observation pruning.
-- `src/core/service.mjs`: Use-case orchestration across adapters, auto-discovery of Git repos from agent CWDs, confirmation/correction workflows, `today --view local|shareable`, strict project scoping, `personal + pack` privacy guard, and search.
-- `src/core/reporter.mjs`: Single unified report planner (`prepareReportPlan`) shared by offline templates (`wechat`, `feishu`, `personal`) and sanitized model packs (`v1` & `v2`), supporting `--reader general|handoff`, holding back subject-less ambiguous facts to author check items, and preserving full qualifiers without tail truncation.
-- `src/adapters/*.mjs`: Read-only defensive source adapters (`orca`, `codex`, `workbuddy`, `antigravity`, `dsh`, `claude-code`, `git`).
+- `SKILL.md` & `references/`: Lean progressive-disclosure skill instructions (`brief`-first zero-confirmation drafting, on-demand `sources.md` / `history.md` / `examples.md`).
+- `scripts/daytrace.mjs`: Thin CLI entry (`brief`, `sources`, `init`, `today`, `mark-sent`, `scan`, `note`, `confirm`, `ignore`, `correct`, `report`, `context`, `projects`, `find`, `export`, `books`).
+- `src/core/brief.mjs`: Read-only, zero-confirmation, byte-budgeted drafting brief builder (`buildDraftBrief`) combining reportable confirmed facts, opt-in live scans, optional `--events-file` JSONL, tombstones/ignores, and sleep-gap separation without writing to SQLite.
+- `src/core/paths.mjs`: Platform data root (`%LOCALAPPDATA%\daytrace`, Application Support, XDG), `DAYTRACE_HOME` override, path canonicalization.
+- `src/core/time.mjs`: DST-safe local day/week/month intervals, timestamp normalization, and `detectSleepGapBoundary`.
+- `src/core/privacy.mjs`: Pre-ingestion path exclusion, deterministic boundary-aware local path stripping (`stripLocalPaths`), secret/PII redaction, prompt-injection stripping.
+- `src/core/noise.mjs`: Classifier separating direct sessions, Orca-dispatched workers (folded while preserving valid CWDs), and utility noise.
+- `src/core/ledger.mjs`: SQLite WAL ledger (schema v3) per book (`books/<id>/ledger.sqlite3`) with `allowExternalExport` book guard, idempotent `confirmObservation`, tombstones, `fact_revisions`, versioned `project_context`, daily `checkpoints`, and stale report tracking.
+- `src/core/service.mjs`: Use-case orchestration, opt-in `sources` management (`listAvailableSources` / `setSourceEnabled`), book-level external export guards, and ledger workflows.
+- `src/core/reporter.mjs`: Unified offline/pack planner (`prepareReportPlan`), stripping private `work_item` titles from external outputs, supporting `reader=general|handoff` and Pack v1/v2.
+- `src/adapters/*.mjs`: Read-only source adapters (`git` enabled by default with strict unknown-author attribution; `orca`, `codex`, `workbuddy`, `antigravity`, `dsh`, `claude-code` opt-in).
+- `evals/`: Synthetic isolated evaluation prompts (`evals.json`) and fixtures (`fixtures/`) for skill benchmarking.
 
 ## Invariants
-1. **Read-only on external sources**: Adapters never write to external tool databases or Git indexes; schema mismatches or locks degrade gracefully with explicit `gapCode`.
-2. **Trace ≠ Fact ≠ Report**: Unconfirmed observations never enter external reports; weekly/monthly reports always rebuild from confirmed `fact_revisions` rather than recursively summarizing prior reports.
-3. **Privacy before LLM**: Excluded paths are dropped before DB write; external model packs strip local filesystem paths and private notes.
+1. **Read-only drafting**: `brief` never writes to SQLite or external tool DBs; missing/locked/corrupt sources degrade gracefully into `gaps`.
+2. **Privacy before LLM**: `personal` books and `allowExternalExport: false` books are blocked from `brief`, `report --format pack`, `today --view shareable`, and external audiences; private `work_item` titles never leak into external reports.
+3. **Trace ≠ Fact ≠ Report**: Live evidence supports conservative first-turn drafting without auto-confirming into durable facts; repeated `confirmObservation` is idempotent; Git commits without configured self identity are marked `actor: "unknown"`.
 4. **Zero runtime dependencies**: Only Node.js built-ins (`node:sqlite`, `node:zlib`, `node:child_process`, `node:fs`, `node:crypto`).
 
 ## Verification
-- Run full test suite: `npm test` (uses isolated temp dirs with real Git repos, real SQLite WAL DBs, and real zstd archives).
+- Run full test suite: `npm test` (isolated temp dirs with synthetic Git repos, SQLite WAL DBs, zstd archives, and eval fixtures).

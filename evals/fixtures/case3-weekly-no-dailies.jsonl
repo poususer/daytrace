@@ -1,0 +1,5 @@
+{"time":"2026-12-21T11:00:00+08:00","id":"c3-mon","project":"importer-v2","actor":"self","kind":"external.event","label":"开始评估导入方案 B（多线程流式解析）"}
+{"time":"2026-12-23T15:30:00+08:00","id":"c3-wed","project":"importer-v2","actor":"self","kind":"git.commit","label":"feat(importer): 提交方案 B 原型实现"}
+{"time":"2026-12-24T17:10:00+08:00","id":"c3-thu","project":"importer-v2","actor":"self","kind":"external.event","label":"方案 B 在 50 万行大文件压测中持续超时（>120s），决定暂停方案 B，先切回方案 A 增量优化"}
+{"time":"2026-12-25T14:00:00+08:00","id":"c3-meeting","project":"importer-v2","actor":"self","kind":"meeting","label":"与产品和测试评审确认：下周优先保障方案 A 稳定性，方案 B 延后至下月重评"}
+{"time":"2026-12-25T16:00:00+08:00","id":"c3-generic","project":"general","actor":"self","kind":"agent.session","label":"联调测试"}

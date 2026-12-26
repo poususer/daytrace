@@ -204,11 +204,11 @@ export function scan({
         seenOids.add(commit.oid);
         if (!isTimestampInRange(commit.authorAtMs, startMs, endMs)) continue;
 
+        const hasSelfIdentity = selfIds.size > 0;
         const isSelf =
-          selfIds.size === 0 ||
-          selfIds.has(commit.authorEmail.toLowerCase()) ||
-          selfIds.has(commit.authorName.toLowerCase());
-        if (!isSelf && !config.includeOthers) continue;
+          hasSelfIdentity &&
+          (selfIds.has(commit.authorEmail.toLowerCase()) || selfIds.has(commit.authorName.toLowerCase()));
+        if (hasSelfIdentity && !isSelf && !config.includeOthers) continue;
 
         const cleanSubject = sanitizeText(commit.subject, {
           maxLength: 160,
@@ -217,13 +217,15 @@ export function scan({
         }).text;
         if (!cleanSubject) continue;
 
+        const actor = hasSelfIdentity ? (isSelf ? 'self' : 'other') : 'unknown';
+
         observations.push({
           objectKey: `git:${logicalKey}:commit:${commit.oid}`,
           generation: 'v1',
           kind: 'git.commit',
           eventAt: commit.authorAtMs,
           eventDay: formatLocalDay(commit.authorAtMs),
-          actor: isSelf ? 'self' : 'other',
+          actor,
           projectName,
           projectRoot: repoRoot,
           projectAlias,

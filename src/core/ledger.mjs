@@ -22,9 +22,11 @@ function newId(prefix) {
 }
 
 export function defaultBookConfig(bookId = 'work') {
+  const safeId = sanitizeBookId(bookId);
   return {
     version: 1,
-    bookId: sanitizeBookId(bookId),
+    bookId: safeId,
+    allowExternalExport: safeId !== 'personal',
     weekStart: 1,
     retentionDays: 30,
     git: {
@@ -35,12 +37,12 @@ export function defaultBookConfig(bookId = 'work') {
       repos: [],
     },
     adapters: {
-      orca: { enabled: true },
-      codex: { enabled: true, includeOrchestratedWorkers: false },
-      workbuddy: { enabled: true, includeOrchestratedWorkers: false },
-      antigravity: { enabled: true, includeOrchestratedWorkers: false },
-      dsh: { enabled: true, includeOrchestratedWorkers: false },
-      'claude-code': { enabled: true, includeOrchestratedWorkers: false },
+      orca: { enabled: false },
+      codex: { enabled: false, includeOrchestratedWorkers: false },
+      workbuddy: { enabled: false, includeOrchestratedWorkers: false },
+      antigravity: { enabled: false, includeOrchestratedWorkers: false },
+      dsh: { enabled: false, includeOrchestratedWorkers: false },
+      'claude-code': { enabled: false, includeOrchestratedWorkers: false },
     },
     privacy: {
       excludePaths: [],
@@ -865,6 +867,17 @@ export class Ledger {
     });
   }
 
+  getSuppressedKeys() {
+    const keys = new Set();
+    for (const row of this.db.prepare(`SELECT source_id, object_key FROM tombstones`).all()) {
+      keys.add(`${row.source_id}::${row.object_key}`);
+    }
+    for (const row of this.db.prepare(`SELECT source_id, object_key FROM observations WHERE status = 'ignored'`).all()) {
+      keys.add(`${row.source_id}::${row.object_key}`);
+    }
+    return keys;
+  }
+
   confirmObservation(obsId, overrides = {}) {
     const obs = this.db
       .prepare(
@@ -875,6 +888,29 @@ export class Ledger {
       .get(obsId);
     if (!obs) {
       throw new Error(`Observation not found: ${obsId}`);
+    }
+
+    // Idempotent guard: prevent duplicate facts if the same observation is confirmed twice
+    if (obs.status === 'confirmed') {
+      const existing = this.db
+        .prepare(
+          `SELECT f.id AS fact_id, f.current_rev_id AS rev_id, f.work_item_id, f.project_id
+           FROM facts f
+           JOIN fact_revisions r ON r.id = f.current_rev_id
+           WHERE r.retracted = 0 AND r.evidence_obs_ids_json LIKE ?
+           ORDER BY f.created_at DESC
+           LIMIT 1`
+        )
+        .get(`%"${obs.id}"%`);
+      if (existing) {
+        return {
+          factId: existing.fact_id,
+          revId: existing.rev_id,
+          workItemId: existing.work_item_id,
+          projectId: existing.project_id,
+          alreadyConfirmed: true,
+        };
+      }
     }
 
     const defaultStage =

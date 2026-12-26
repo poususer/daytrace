@@ -46,7 +46,7 @@ const GENERIC_PROJECT_NAMES = new Set([
 const VAGUE_LEADING_VERB_RE =
   /^(?:继续|持续|推进|跟进|进行|开展|处理|安排|协助|配合|做|完成|今日|今天)+\s*/;
 const VAGUE_TRAILING_STAGE_RE =
-  /(?:\s*[（(][^）()]{1,24}[）)])+\s*$/;
+  /(?:\s*[（(](?:第[一二三四五六七八九十\d]+阶段|阶段[一二三四五六七八九十\d]+|[一二三四]期|phase\s*\d+|v\d+(?:\.\d+)?|wip|进行中|待定)[）)])+\s*$/i;
 const VAGUE_ACTIVITY_ATOM =
   '(?:前后端|后端|前端|接口|系统|服务|联调)?(?:联调(?:测试)?|测试|模块框架评估|框架评估|模块评估|架构评估|架构与联调|代码审查|代码走查|代码评审|排查问题|问题排查|故障排查|排障|修\\s*bug|修复问题|开会|例会|对齐|沟通|讨论|调研|整理文档|文档整理|日常维护|技术支持)';
 const VAGUE_ACTIVITY_ONLY_RE = new RegExp(
@@ -222,12 +222,15 @@ export function prepareReportPlan({
 
     const wKey = row.work_item_id || row.fact_id;
     if (!group.worksMap.has(wKey)) {
+      // SECURITY: Never expose work_items.title in external reports because the work item may have been
+      // originally created by a private fact. Derive external work titles strictly from reportable facts.
+      const safeWorkTitle =
+        safeAudience === 'personal'
+          ? row.work_title || row.summary
+          : cleanExternalLine(row.summary, privacy, { maxLength: 80 });
       group.worksMap.set(wKey, {
         workId: wKey,
-        title:
-          safeAudience === 'personal'
-            ? row.work_title || row.summary
-            : cleanExternalLine(row.work_title || row.summary, privacy, { maxLength: 140 }),
+        title: safeWorkTitle,
         workStatus: row.work_status || 'active',
         priorBaseline: row.prior_baseline || null,
         facts: [],
@@ -237,6 +240,10 @@ export function prepareReportPlan({
     }
     const work = group.worksMap.get(wKey);
     work.facts.push(row);
+    if (safeAudience !== 'personal') {
+      // Prefer the latest reportable fact summary as the work heading
+      work.title = cleanExternalLine(row.summary, privacy, { maxLength: 80 });
+    }
     if (rank < work.bestRank) work.bestRank = rank;
     if (row.effective_day < work.firstDay) work.firstDay = row.effective_day;
   }

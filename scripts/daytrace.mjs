@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import {
   addNote,
+  buildDraftBrief,
   confirmCandidate,
   correctExistingFact,
   disableProjectContext,
@@ -10,6 +11,7 @@ import {
   getDayView,
   ignoreCandidate,
   initBook,
+  listAvailableSources,
   listBooks,
   listDailyCheckpoints,
   listProjectContexts,
@@ -19,6 +21,7 @@ import {
   scanRange,
   searchLedger,
   setProjectContext,
+  setSourceEnabled,
   undoDailySent,
 } from '../src/core/service.mjs';
 import { formatLocalDay } from '../src/core/time.mjs';
@@ -169,12 +172,19 @@ function showHelp() {
   node scripts/daytrace.mjs <命令> [参数]
 
 命令:
-  init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>]
+  brief [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
+        [--audience wechat|feishu] [--reader general|handoff] [--project <项目>]
+        [--sources <git,orca,...>] [--events-file <events.jsonl>] [--repo <path>]
+        [--no-scan] [--max-bytes 8192]
+      零确认、只读、前置脱敏的极简起草材料包（不写库，首轮直接交给模型出可复制成稿；禁止用于 personal 账本）
+  sources [list | enable <id|all> | disable <id|all>] [--json]
+      查看本机可用数据源或显式开启/关闭可选本地适配器（默认仅开 Git，其余按需启用）
+  init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>] [--enable <id,id|all>]
       初始化工作账本（支持 work / personal 等多账本隔离）
   today [--book work] [--day YYYY-MM-DD] [--view local|shareable] [--no-scan] [--json]
-      零配置智能拉取本轮线索（有上次交稿水位线则接续其后；否则自动按睡眠空白切开昨晚深夜收尾）；指定 --day 则查固定自然日
+      扫描入库并拉取本轮待核线索（有交稿水位线则接续其后；否则自动按睡眠空白切开昨晚收尾）
   mark-sent [--at <ISO>] [--report-id <rep_id>] [--note "<备注>"] [--undo] [--list] [--json]
-      登记“本次日报已交”水位线（下次 today 自动从这一刻接着算；加 --undo 一键撤回）
+      登记“本次日报已交”水位线（下次自动从这一刻接着算；加 --undo 一键撤回）
   scan [--book work] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD] [--json]
       仅执行多源增量扫描入库
   note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified|rolled_back]
@@ -182,7 +192,7 @@ function showHelp() {
       一句话随手记（线下会议、失败探索、口头对齐；默认仅个人可见，加 --reportable 才进入对外汇报）
   confirm <obs_id> [--day YYYY-MM-DD] [--summary "<改写>"] [--stage committed|explored|verified|blocked|decided|rolled_back]
           [--qualifier "<限定条件>"] [--next "<下一步>"] [--private] [--work "<事项标题>"] [--work-id <wrk_id>] [--json]
-      将一条扫描候选确认为正式工作事实（捎带上一轮候选进今日时加 --day <今日>）
+      将一条扫描候选确认为正式工作事实（幂等不重复入账；捎带上一轮候选进今日时加 --day <今日>）
   ignore <obs_id> [--tombstone] [--json]
       忽略候选（加 --tombstone 彻底删除并防止重扫复活）
   correct <fact_id> [--summary "<新陈述>"] [--stage <阶段>] [--qualifier "<新限定>"] [--visibility reportable|private] [--retract] [--json]
@@ -190,15 +200,9 @@ function showHelp() {
   report [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
          [--audience wechat|feishu|personal] [--reader general|handoff] [--project <项目ID/别名>]
          [--format text|pack] [--pack-version 1|2] [--mark-sent] [--no-save] [--json]
-      生成离线日报/周报/月报（--format pack 输出极简脱敏材料包，禁止与 personal 合用；--mark-sent 同时记下交稿水位线）
-  context set <project> --phrase "<对外称呼短语>" [--from YYYY-MM-DD] [--json]
-      为项目登记本人核准的可对外称呼短语（仅按需使用，支持按生效日演进）
-  context disable <project> [--from YYYY-MM-DD] [--json]
-      从指定日期起停用项目的对外称呼短语（不影响更早历史）
-  context revoke <project> [--json]
-      隐私撤回：所有日期停用该项目的对外称呼短语，并标旧相关历史报告
-  context list [--project <project>] [--include-revoked] [--json]
-      查看已登记的项目对外称呼短语
+      生成离线日报/周报/月报（仅基于已确认事实；--format pack 禁止与 personal 账本/受众合用）
+  context set|disable|revoke|list <project> ...
+      管理本人核准的项目对外称呼短语（支持按生效日演进与全时段隐私撤回）
   projects [--json]
       查看账本内项目列表及当前生效的对外称呼
   find "<关键词>" [--project <名>] [--limit 20] [--include-retracted] [--json]
@@ -219,6 +223,54 @@ function main() {
     if (cmd === 'help' || flags.help) {
       process.stdout.write(showHelp() + '\n');
       return;
+    }
+
+    if (cmd === 'brief' || cmd === 'draft-pack') {
+      if (flags['max-bytes'] === true) {
+        throw new Error('Missing value for --max-bytes.');
+      }
+      const res = buildDraftBrief({
+        bookId,
+        period: flags.period ? String(flags.period) : 'day',
+        anchorDay: flags.day ? String(flags.day) : null,
+        startDay: flags.from ? String(flags.from) : null,
+        endDay: flags.to ? String(flags.to) : null,
+        audience: flags.audience ? String(flags.audience) : 'wechat',
+        reader: flags.reader ? String(flags.reader) : 'general',
+        project: flags.project ? String(flags.project) : null,
+        sources: flags.sources ? asList(flags.sources) : null,
+        eventsFile: flags['events-file'] ? String(flags['events-file']) : null,
+        repos: asList(flags.repo),
+        runScan: !flags['no-scan'],
+        maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 8192,
+      });
+      process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+      return;
+    }
+
+    if (cmd === 'sources') {
+      const sub = positionals[1] || 'list';
+      if (sub === 'list') {
+        const res = listAvailableSources({ bookId });
+        printOutput(res, asJson, (r) => {
+          const lines = [`数据源配置 (${r.bookId}):`];
+          for (const s of r.sources) {
+            const state = s.enabled ? '已开启' : '未开启';
+            const found = s.detected ? '本机已检测到' : '未检测到';
+            lines.push(`  - ${s.id} (${s.label}): ${state} | ${found}`);
+          }
+          return lines.join('\n');
+        });
+        return;
+      }
+      if (sub === 'enable' || sub === 'disable') {
+        const target = positionals[2];
+        if (!target) throw new Error(`请指定数据源 ID，例如: sources ${sub} orca`);
+        const res = setSourceEnabled({ bookId, adapterId: target, enabled: sub === 'enable' });
+        printOutput(res, asJson, (r) => `已${r.enabled ? '开启' : '关闭'}账本 "${r.bookId}" 的数据源: ${r.source}`);
+        return;
+      }
+      throw new Error(`未知 sources 子命令: ${sub}。支持 list / enable / disable。`);
     }
 
     if (cmd === 'books') {
@@ -315,6 +367,7 @@ function main() {
         repos: asList(flags.repo),
         excludePaths: asList(flags.exclude),
         authors: asList(flags.author),
+        enableAdapters: asList(flags.enable),
         setDefault: flags['no-default'] ? false : true,
       });
       printOutput(res, asJson, (r) => `已初始化账本 "${r.bookId}"\n存储路径: ${r.bookDir}`);

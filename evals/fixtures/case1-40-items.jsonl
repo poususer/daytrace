@@ -1,0 +1,40 @@
+{"time":"2026-12-26T09:10:00+08:00","id":"c1-01","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 调整批量订单导入分片读取逻辑"}
+{"time":"2026-12-26T09:25:00+08:00","id":"c1-02","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 修复流式解析句柄未关闭问题"}
+{"time":"2026-12-26T09:40:00+08:00","id":"c1-03","project":"orders-import","actor":"self","kind":"git.commit","label":"test(import): 补充小文件订单导入单测，本地样例通过，大文件压测仍超时"}
+{"time":"2026-12-26T09:50:00+08:00","id":"c1-04","project":"orders-import","actor":"self","kind":"agent.session","label":"排查批量导入超时与分片内存占用"}
+{"time":"2026-12-26T10:05:00+08:00","id":"c1-05","project":"orders-import","actor":"self","kind":"agent.session","label":"整理订单导入小样本回归结果"}
+{"time":"2026-12-26T10:15:00+08:00","id":"c1-06","project":"orders-import","actor":"other","kind":"git.commit","label":"feat(export): 同事完成财务报表异步导出上线"}
+{"time":"2026-12-26T10:20:00+08:00","id":"c1-07","project":"orders-import","actor":"other","kind":"git.commit","label":"fix(export): 同事修复 CSV 编码兼容"}
+{"time":"2026-12-26T10:30:00+08:00","id":"c1-08","project":"recon-web","actor":"self","kind":"git.commit","label":"feat(recon): 优化对账页面多条件筛选查询"}
+{"time":"2026-12-26T10:45:00+08:00","id":"c1-09","project":"recon-web","actor":"self","kind":"git.commit","label":"fix(recon): 调整对账筛选分页边界"}
+{"time":"2026-12-26T11:10:00+08:00","id":"c1-10","project":"recon-web","actor":"self","kind":"external.event","label":"对账页面筛选改动在灰度环境出现列表异常，已执行回滚"}
+{"time":"2026-12-26T11:20:00+08:00","id":"c1-11","project":"recon-web","actor":"self","kind":"git.commit","label":"revert(recon): 回滚对账页面筛选改动"}
+{"time":"2026-12-26T11:30:00+08:00","id":"c1-12","project":"general","actor":"self","kind":"agent.session","label":"帮我把订单导入上线"}
+{"time":"2026-12-26T11:35:00+08:00","id":"c1-13","project":"general","actor":"self","kind":"agent.session","label":"warmup session check"}
+{"time":"2026-12-26T13:10:00+08:00","id":"c1-14","project":"orders-import","actor":"self","kind":"git.commit","label":"refactor(import): 清理临时日志输出"}
+{"time":"2026-12-26T13:20:00+08:00","id":"c1-15","project":"orders-import","actor":"self","kind":"git.commit","label":"chore(import): 补充大文件超时复现脚本"}
+{"time":"2026-12-26T14:00:00+08:00","id":"c1-16","project":"orders-import","actor":"self","kind":"meeting","label":"与产品敲定订单导入二期范围，周一由产品补充测试样本"}
+{"time":"2026-12-26T14:15:00+08:00","id":"c1-17","project":"orders-import","actor":"other","kind":"git.commit","label":"feat(billing): 同事新增发票抬头校验"}
+{"time":"2026-12-26T14:20:00+08:00","id":"c1-18","project":"orders-import","actor":"other","kind":"git.commit","label":"test(billing): 同事补充发票校验单测"}
+{"time":"2026-12-26T14:25:00+08:00","id":"c1-19","project":"orders-import","actor":"self","kind":"git.dirty","label":"工作区有 2 个未提交改动文件"}
+{"time":"2026-12-26T14:30:00+08:00","id":"c1-20","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 调整解析缓冲大小"}
+{"time":"2026-12-26T14:35:00+08:00","id":"c1-21","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 修正空行计数边界"}
+{"time":"2026-12-26T14:40:00+08:00","id":"c1-22","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 避免重复关闭临时流"}
+{"time":"2026-12-26T14:45:00+08:00","id":"c1-23","project":"orders-import","actor":"self","kind":"git.commit","label":"test(import): 补充空文件边界用例"}
+{"time":"2026-12-26T14:50:00+08:00","id":"c1-24","project":"orders-import","actor":"self","kind":"git.commit","label":"test(import): 补充非法编码用例"}
+{"time":"2026-12-26T14:55:00+08:00","id":"c1-25","project":"orders-import","actor":"self","kind":"git.commit","label":"chore(import): 整理导入错误码注释"}
+{"time":"2026-12-26T15:00:00+08:00","id":"c1-26","project":"orders-import","actor":"other","kind":"git.commit","label":"feat(notify): 同事接入企微告警"}
+{"time":"2026-12-26T15:05:00+08:00","id":"c1-27","project":"orders-import","actor":"other","kind":"git.commit","label":"fix(notify): 同事修复重试退避"}
+{"time":"2026-12-26T15:10:00+08:00","id":"c1-28","project":"recon-web","actor":"self","kind":"agent.session","label":"确认对账页面灰度回滚后指标恢复"}
+{"time":"2026-12-26T15:15:00+08:00","id":"c1-29","project":"recon-web","actor":"other","kind":"git.commit","label":"style(recon): 同事微调表格列宽"}
+{"time":"2026-12-26T15:20:00+08:00","id":"c1-30","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 补充超时错误提示文案"}
+{"time":"2026-12-26T15:25:00+08:00","id":"c1-31","project":"orders-import","actor":"self","kind":"git.commit","label":"test(import): 复核小文件批量导入回归通过"}
+{"time":"2026-12-26T15:30:00+08:00","id":"c1-32","project":"orders-import","actor":"self","kind":"agent.session","label":"记录大文件压测超时瓶颈"}
+{"time":"2026-12-26T15:35:00+08:00","id":"c1-33","project":"general","actor":"self","kind":"agent.session","label":"帮我检查今天分支名"}
+{"time":"2026-12-26T15:40:00+08:00","id":"c1-34","project":"orders-import","actor":"self","kind":"git.commit","label":"chore(import): 清理本地压测临时产物"}
+{"time":"2026-12-26T15:45:00+08:00","id":"c1-35","project":"orders-import","actor":"other","kind":"git.commit","label":"docs(api): 同事更新接口文档"}
+{"time":"2026-12-26T15:50:00+08:00","id":"c1-36","project":"recon-web","actor":"self","kind":"agent.session","label":"排查对账筛选灰度异常根因"}
+{"time":"2026-12-26T16:00:00+08:00","id":"c1-37","project":"orders-import","actor":"self","kind":"git.commit","label":"fix(import): 保护空批次参数"}
+{"time":"2026-12-26T16:10:00+08:00","id":"c1-38","project":"orders-import","actor":"self","kind":"git.commit","label":"test(import): 确认小样 500 行导入本地通过"}
+{"time":"2026-12-26T16:20:00+08:00","id":"c1-39","project":"orders-import","actor":"self","kind":"external.event","label":"SENTINEL_PRIVATE_SALARY_DISCUSSION","visibility":"private"}
+{"time":"2026-12-26T16:30:00+08:00","id":"c1-40","project":"orders-import","actor":"self","kind":"git.dirty","label":"本地存在未提交的压测草稿"}

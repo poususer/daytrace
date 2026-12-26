@@ -1,63 +1,61 @@
 # daytrace
 
-**Local-first work ledger & daily/weekly report Agent Skill for multi-agent developers.**
+**Local-first daily/weekly report Agent Skill & personal work ledger for multi-agent developers.**
 
-下班前 1 分钟，把散落在 Git 与多款 AI 编程 Agent 里的工作痕迹，收束成你自己的长期工作账本，并一键产出可发微信/飞书的汇报稿。
+下班前打开你顺手的 AI Agent，说一句“写日报”，**第一条回复就是可直接复制发微信/飞书的短稿**——无需先逐条核对几十条候选，不编造完成度，不把本地路径与私密记录喂给模型。
 
-## 为什么做 daytrace？
+## 核心设计
 
-- **Skill + 零依赖本地脚本**：无需配置额外 API Key、无需安装任何 `npm` 第三方包（基于 Node.js ≥ 22.15 原生 `node:sqlite` 与 `node:zlib` zstd），跨 Windows / macOS / Linux 通吃。
-- **痕迹 ≠ 事实 ≠ 汇报稿**：扫描结果只是待核候选，不替你把 `git commit` 吹成“已验收上线”；线下开会与无代码产出的探索可通过 `note` 一句话纳入。
-- **单一事实源的本地账本**：数据按操作系统规范存于本机私密目录（Windows `%LOCALAPPDATA%\daytrace\`），支持 `work` / `personal` 多账本物理隔离；周报/月报直接回查确认过的事实与更正记录，拒绝层层总结失真。
-- **断网/零模型可用 + 双重隐私门禁**：前置路径黑名单与密钥脱敏在脚本层物理拦截；断网时内置离线模板照样出稿，联网润色时仅向 Agent 吐出 `<3KB` 的极简脱敏材料包。
+- **Skill 优先，第一条回复即成稿**：`brief` 入口以只读方式拉取受预算约束、前置脱敏的极简起草包，不强制建库、不强制逐条确认；写稿、入账、登记已发三者彻底解耦。
+- **零运行依赖，跨平台通吃**：纯 Node.js（`≥ 22.15`）内置 `node:sqlite` 与 `node:zlib` zstd，无需配置额外 API Key，无需 `npm install` 第三方包，支持 Windows / macOS / Linux。
+- **隐私先于模型**：路径黑名单、密钥/PII 脱敏、本地路径剥离、`personal` 账本物理禁出均在进入模型上下文前完成；私密事项标题绝不泄漏到对外周报。
+- **按需启用数据源 + 通用事件流**：默认只开启 **Git**（身份未知时不冒认他人提交）；Orca / Codex / WorkBuddy / Antigravity / dsh / Claude Code 全部为严格只读的可选本地适配器，通过 `sources enable` 按需开启；同时支持 `--events-file <events.jsonl>` 接入任意外部工具导出。
+- **可追溯的个人工作账本（按需使用）**：需要长期沉淀决策、事后更正/回滚、登记“日报已发”跨午夜水位线、或跨日回查“之前为什么停了方案 B”时，随时使用本地 SQLite 账本与离线模板。
 
-## 已内置数据源（v0.2）
+## 目录结构
 
-| 数据源 | 读取方式 | 说明 |
-|---|---|---|
-| **Git 多仓库** | `git log --shortstat` + 可选工作区状态 | 支持手动配置仓库 + **从活跃 Agent 会话的 `cwd` 自动发现 `.git` 根** |
-| **Orca** | 只读 `bot-items.sqlite` + `agent-session-domain.db` + `orchestration.db` | 同时采集任务级事项、Bot/工作区对话与编排子任务标题；依据 `dispatch_contexts` 精确折叠派发 Worker，同时保留其工作区路径用于 Git 自动发现 |
-| **Codex** | 只读 `~/.codex/state_5.sqlite` (`threads`) | 1 条 SQL 秒出，自动过滤 Orca 子 Worker 但保留其仓库路径用于 Git 自动发现 |
-| **Antigravity (反重力)** | 只读 `conversation_summaries.db`（双安装自动去重） | 自动剔除临时目录/暖机脚本/分支命名等内部工具调用 |
-| **WorkBuddy / WorkBuddy AI** | 只读 `~/.workbuddy[-ai]/workbuddy.db` (`sessions`) | 双安装独立隔离识别 |
-| **dsh (DeepSeek Harness)** | 按 `mtime` 预过滤 + 原生 zstd 解压 `session.v4.jsonl.zstd` | 抽取标题与当日用户意图 |
-| **Claude Code** | 只读 `~/.claude/history.jsonl` | 按会话聚合并过滤路径 |
-
-> 后续版本规划：Cursor、OpenCode、Gemini CLI 等社区适配器（所有适配器均为 `src/adapters/*.mjs` 独立小文件，欢迎 PR）。
-> 若确实希望查看被折叠的 Orca 底层 Worker 会话，可在账本 `config.json` 中将对应适配器的 `includeOrchestratedWorkers` 设为 `true`。
+```text
+daytrace/
+├── SKILL.md                 # 精简核心技能指令（首轮直接出稿 + 证据边界 + 正反示例）
+├── references/              # 按需加载参考文档（sources.md / history.md / examples.md）
+├── scripts/daytrace.mjs     # 统一 CLI 入口（brief / sources / note / mark-sent / report / ...）
+├── src/
+│   ├── core/                # brief、ledger、privacy、reporter、service、time、noise、paths
+│   └── adapters/            # git（默认）+ 6 个可选只读本地适配器
+├── evals/                   # 合成脱敏评测集与固定夹具（evals.json + fixtures/）
+└── tests/                   # 确定性单元测试、隐私回归与 CLI 端到端测试
+```
 
 ## 快速开始
 
 ### 作为 Agent Skill 使用（推荐）
 
-将本仓库安装或软链到你的 Agent 技能目录（如 `~/.agents/skills/daytrace` 或 `~/.codex/skills/daytrace`），之后在对话中直接说：
+将本仓库放入或软链到你的 Agent 技能目录（如 `~/.agents/skills/daytrace`、`~/.codex/skills/daytrace`、`~/.gemini/config/skills/daytrace`），之后直接说：
 
-- “帮我写今天的日报”
-- “记一下：下午跟产品对齐了二期边界，周一给样本”
-- “汇总本周飞书周报”
-- “查一下之前为什么暂停了方案 B”
+- “快下班了，帮我写今天发主管的微信日报，短点”
+- “昨天六点半交过了，把之后的导入进展写给接班同事”
+- “这周没每天记，帮我写飞书周报，顺便带一句方案 B 为什么停了”
+- “记一下：下午跟产品敲定了二期边界，周一给样本”
 
-### 直接在终端使用（零模型离线也可用）
+### 在终端直接使用
 
 ```bash
-# 1. 初始化账本（可指定黑名单目录，物理屏蔽私人项目）
-node scripts/daytrace.mjs init --book work --exclude "C:\private-notes"
+# 1. 零确认、只读拉取起草材料包（不写库，严格脱敏）
+node scripts/daytrace.mjs brief --audience wechat --reader general --repo "C:\path\to\repo"
 
-# 2. 扫描今天的工作线索并查看待核候选
-node scripts/daytrace.mjs today
+# 2. 按需查看并开启其他本机 AI 工具数据源（全部只读）
+node scripts/daytrace.mjs sources list
+node scripts/daytrace.mjs sources enable orca
 
-# 3. 随手补录线下开会或探索结论
-node scripts/daytrace.mjs note "方案 B 大文件下仍超时，先暂停" --project importer --stage explored --reportable
+# 3. 随手补录线下会议或踩坑结论（默认私有，加 --reportable 才进入对外汇报）
+node scripts/daytrace.mjs note "方案 B 大文件压测超时，已暂停" --project importer --stage explored --reportable
 
-# 4. 确认一条扫描候选入账
-node scripts/daytrace.mjs confirm obs_xxxxxx --stage committed --qualifier "仅本地样例通过"
+# 4. 发完日报登记交稿水位线（下次自动接续其后，误标可 --undo）
+node scripts/daytrace.mjs mark-sent --note "微信已发"
 
-# 5. 生成离线日报 / 周报（wechat | feishu | personal）
-node scripts/daytrace.mjs report --period day --audience wechat
+# 5. 断网/零模型离线出稿、事后更正或跨日回查
 node scripts/daytrace.mjs report --period week --audience feishu
-
-# 6. 事后更正或跨日回查
-node scripts/daytrace.mjs correct fct_xxxxxx --stage rolled_back --summary "已回滚导入修复，待补充大文件测试"
+node scripts/daytrace.mjs correct fct_xxxxxx --stage rolled_back --summary "灰度异常已回滚"
 node scripts/daytrace.mjs find "超时"
 ```
 
