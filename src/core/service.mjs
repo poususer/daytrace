@@ -112,6 +112,7 @@ function detectAdapterPresence(adapterId, adapterCfg = {}) {
       return checkAny([
         adapterCfg.dbPath,
         adapterCfg.sessionDbPath,
+        adapterCfg.orchestrationDbPath,
         path.join(base, 'bot-items.sqlite'),
         path.join(base, 'agent-session-domain.db'),
       ]);
@@ -121,6 +122,7 @@ function detectAdapterPresence(adapterId, adapterCfg = {}) {
     case 'workbuddy':
       return checkAny([
         ...(adapterCfg.dbPaths || []),
+        ...((adapterCfg.installs || []).map((i) => i?.dbPath)),
         path.join(home, '.workbuddy', 'workbuddy.db'),
         path.join(home, '.workbuddy-ai', 'workbuddy.db'),
       ]);
@@ -131,7 +133,7 @@ function detectAdapterPresence(adapterId, adapterCfg = {}) {
         path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
       ]);
     case 'dsh':
-      return checkAny([adapterCfg.sessionsDir, path.join(home, '.dsh', 'sessions')]);
+      return checkAny([adapterCfg.sessionsDir, adapterCfg.dshDir, path.join(home, '.dsh', 'sessions')]);
     case 'claude-code':
       return checkAny([adapterCfg.historyPath, path.join(home, '.claude', 'history.jsonl')]);
     default:

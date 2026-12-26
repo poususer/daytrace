@@ -90,7 +90,7 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
     }
 
     // External event feeds MUST explicitly opt in as shareable/reportable or neutral; private events are always dropped
-    const vis = String(obj.visibility || obj.scope || 'reportable').toLowerCase();
+    const vis = String(obj.visibility || obj.scope || 'reportable').trim().toLowerCase();
     if (vis === 'private' || vis === 'secret' || vis === 'personal') continue;
 
     const eventAt = normalizeTimestampMs(obj.time ?? obj.eventAt ?? obj.timestamp);
@@ -102,7 +102,7 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
     if (!label) continue;
 
     const detail = obj.detail ? cleanSafe(obj.detail, privacy, 180) : null;
-    const rawActor = String(obj.actor || 'unknown').toLowerCase();
+    const rawActor = String(obj.actor || 'unknown').trim().toLowerCase();
     const actor = rawActor === 'self' || rawActor === 'other' ? rawActor : 'unknown';
     const rawKind = String(obj.kind || 'external.event')
       .replace(/[^a-zA-Z0-9._-]/g, '')
@@ -143,9 +143,23 @@ function collectReadOnlySources({
   eventsFile = null,
   extraRepos = [],
 }) {
-  const allowedSources = sourceFilter
-    ? new Set(sourceFilter.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
-    : null;
+  const validAdapterIds = new Set(AGENT_ADAPTERS.map((a) => a.id));
+  let allowedSources = null;
+  if (sourceFilter !== null && sourceFilter !== undefined) {
+    const normalized = sourceFilter.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+    if (normalized.length === 0 || (normalized.length === 1 && normalized[0] === 'none')) {
+      allowedSources = new Set();
+    } else if (normalized.includes('all')) {
+      allowedSources = new Set(['git', ...validAdapterIds]);
+    } else {
+      for (const id of normalized) {
+        if (id !== 'git' && !validAdapterIds.has(id)) {
+          throw new Error(`Unknown source "${id}". Available: none, all, git, ${[...validAdapterIds].join(', ')}`);
+        }
+      }
+      allowedSources = new Set(normalized);
+    }
+  }
   const discoveredCwds = new Set();
   const observations = [];
   const gaps = [];
@@ -258,9 +272,14 @@ function collectReadOnlySources({
 
 function matchesProjectScope(item, scopeProject) {
   if (!scopeProject) return true;
-  if (item.project_id && item.project_id === scopeProject.id) return true;
-  if (item.projectRoot && scopeProject.canonical_key) {
-    if (canonicalPathKey(item.projectRoot) === scopeProject.canonical_key) return true;
+  // Strict identity checks first: if both sides carry project_id or canonical root, never fall back to basename matching!
+  if (item.project_id && scopeProject.id) {
+    return item.project_id === scopeProject.id;
+  }
+  const itemRoot = item.projectRoot || item.project_root || null;
+  const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
+  if (itemCanonical && scopeProject.canonical_key) {
+    return itemCanonical === scopeProject.canonical_key;
   }
   const names = [item.projectName, item.projectAlias, item.project_name, item.project_alias, item.project_slug]
     .filter(Boolean)
@@ -462,6 +481,8 @@ export function buildDraftBrief({
           eventDay: o.event_day,
           actor: o.actor || 'unknown',
           project_id: o.project_id,
+          project_canonical_key: o.project_canonical_key || null,
+          projectRoot: o.project_root || null,
           projectName: o.project_name || 'general',
           projectAlias: o.project_alias || null,
           label: o.label,
@@ -548,11 +569,17 @@ export function buildDraftBrief({
   let projSeq = 1;
 
   const getProjectRef = (item) => {
-    const matched =
-      (item.project_id && ledgerProjById.get(item.project_id)) ||
-      (item.projectRoot && ledgerProjByCanonical.get(canonicalPathKey(item.projectRoot))) ||
-      (item.projectName && ledgerProjByName.get(String(item.projectName).toLowerCase())) ||
-      null;
+    const itemRoot = item.projectRoot || item.project_root || null;
+    const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
+
+    let matched = null;
+    if (item.project_id && ledgerProjById.has(item.project_id)) {
+      matched = ledgerProjById.get(item.project_id);
+    } else if (itemCanonical && ledgerProjByCanonical.has(itemCanonical)) {
+      matched = ledgerProjByCanonical.get(itemCanonical);
+    } else if (!itemCanonical && item.projectName && ledgerProjByName.has(String(item.projectName).toLowerCase())) {
+      matched = ledgerProjByName.get(String(item.projectName).toLowerCase());
+    }
 
     const rawSubject =
       item.project_context_phrase ||
@@ -568,7 +595,7 @@ export function buildDraftBrief({
     const safeSubject = cleanSafe(rawSubject, cfg.privacy, 100);
     if (!safeSubject) return null;
 
-    const key = matched?.id || safeSubject.toLowerCase();
+    const key = matched?.id || (itemCanonical ? `root:${itemCanonical}` : `name:${safeSubject.toLowerCase()}`);
     if (!projKeyToRef.has(key)) {
       const ref = `p${projSeq++}`;
       projKeyToRef.set(key, ref);
@@ -581,18 +608,28 @@ export function buildDraftBrief({
     return projKeyToRef.get(key);
   };
 
-  // Build confirmed facts list (highest priority, never drop rollbacks or truncate qualifiers)
-  let fSeq = 1;
-  const factsOut = confirmedFacts.map((f) => ({
-    id: `f${fSeq++}`,
-    projectRef: getProjectRef(f),
-    day: f.effective_day,
-    stage: f.stage,
-    summary: cleanSafe(f.summary, cfg.privacy, 320),
-    qualifier: f.qualifier ? cleanSafe(f.qualifier, cfg.privacy, 0) : null,
-    nextStep: f.next_step ? cleanSafe(f.next_step, cfg.privacy, 200) : null,
-    priorStage: f.prior_baseline ? f.prior_baseline.stage : null,
-  }));
+  // Safe public projectScope label (never leaks internal codename slug when alias/context is defined)
+  let safeProjectScope = null;
+  if (scopedProject) {
+    const ledgerMatch =
+      (scopedProject.id && ledgerProjById.get(scopedProject.id)) ||
+      (scopedProject.canonical_key && ledgerProjByCanonical.get(scopedProject.canonical_key)) ||
+      null;
+    const rawScopeSubject =
+      ledgerMatch?.active_context_phrase ||
+      scopedProject.public_alias ||
+      ledgerMatch?.public_alias ||
+      cleanSafe(scopedProject.name || scopedProject.slug || '', cfg.privacy, 100);
+    safeProjectScope = cleanSafe(rawScopeSubject, cfg.privacy, 100) || null;
+  }
+
+  // Prioritize confirmed facts: rollbacks first, then newest effective day (never truncate qualifiers mid-sentence)
+  const prioritizedFacts = [...confirmedFacts].sort((a, b) => {
+    const rbA = a.stage === 'rolled_back' ? 0 : 1;
+    const rbB = b.stage === 'rolled_back' ? 0 : 1;
+    if (rbA !== rbB) return rbA - rbB;
+    return String(b.effective_day || '').localeCompare(String(a.effective_day || ''));
+  });
 
   // Sort live observations by signal priority (deliverables & self commits first, newest within same tier)
   const prioritizedObs = [...activeObs].sort((a, b) => {
@@ -605,7 +642,7 @@ export function buildDraftBrief({
     return (b.eventAt || 0) - (a.eventAt || 0);
   });
 
-  // Pack observations under a strict byte budget (never truncating confirmed facts or mid-sentence qualifiers)
+  // Pack confirmed facts first, then live evidence under strict byte budget (never truncating qualifiers mid-sentence)
   const basePack = {
     v: 3,
     kind: 'draft_brief',
@@ -613,17 +650,50 @@ export function buildDraftBrief({
     window: windowInfo,
     audience: safeAudience,
     reader: safeReader,
-    projectScope: scopedProject ? scopedProject.slug : null,
+    projectScope: safeProjectScope,
     projects: projectsOut,
-    confirmedFacts: factsOut,
+    confirmedFacts: [],
     evidence: [],
     previousSessionCount: previousSessionObs.length,
+    truncatedFactCount: 0,
     truncatedEvidenceCount: 0,
     gaps: live.gaps,
   };
 
-  let eSeq = 1;
+  let fSeq = 1;
+  for (const f of prioritizedFacts) {
+    const prevProjectsLen = projectsOut.length;
+    const prevProjSeq = projSeq;
+    const prevKeys = new Set(projKeyToRef.keys());
 
+    const entry = {
+      id: `f${fSeq}`,
+      projectRef: getProjectRef(f),
+      day: f.effective_day,
+      stage: f.stage,
+      summary: cleanSafe(f.summary, cfg.privacy, 320),
+      qualifier: f.qualifier ? cleanSafe(f.qualifier, cfg.privacy, 0) : null,
+      nextStep: f.next_step ? cleanSafe(f.next_step, cfg.privacy, 200) : null,
+      priorStage: f.prior_baseline ? f.prior_baseline.stage : null,
+    };
+
+    basePack.confirmedFacts.push(entry);
+    if (Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+      basePack.confirmedFacts.pop();
+      if (projectsOut.length > prevProjectsLen) {
+        projectsOut.length = prevProjectsLen;
+        projSeq = prevProjSeq;
+        for (const k of [...projKeyToRef.keys()]) {
+          if (!prevKeys.has(k)) projKeyToRef.delete(k);
+        }
+      }
+      basePack.truncatedFactCount++;
+      continue;
+    }
+    fSeq++;
+  }
+
+  let eSeq = 1;
   for (const obs of prioritizedObs) {
     const label = cleanSafe(obs.label, cfg.privacy, 180);
     if (!label) continue;
@@ -663,10 +733,14 @@ export function buildDraftBrief({
     eSeq++;
   }
 
-  // Re-verify final byte length in case truncatedEvidenceCount gained a digit (e.g. 9 -> 10)
+  // Re-verify final byte length in case truncated counts gained a digit (e.g. 9 -> 10)
   while (basePack.evidence.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
     basePack.evidence.pop();
     basePack.truncatedEvidenceCount++;
+  }
+  while (basePack.confirmedFacts.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+    basePack.confirmedFacts.pop();
+    basePack.truncatedFactCount++;
   }
 
   return basePack;

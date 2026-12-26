@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import {
   canonicalPathKey,
   deriveProjectName,
@@ -113,7 +114,9 @@ export class Ledger {
     this.bookDir = getBookDir(this.bookId, this.dataRoot);
     this.dbPath = getLedgerPath(this.bookId, this.dataRoot);
     if (this.readOnly) {
-      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+      const hasLiveWal = fs.existsSync(`${this.dbPath}-wal`);
+      const target = hasLiveWal ? this.dbPath : `${pathToFileURL(this.dbPath).href}?immutable=1`;
+      this.db = new DatabaseSync(target, { readOnly: true });
     } else {
       ensurePrivateDir(this.bookDir);
       this.db = new DatabaseSync(this.dbPath);
@@ -639,12 +642,12 @@ export class Ledger {
 
   listObservationsByTimeRange(startMs, endMs, { status = null } = {}) {
     const sql = status
-      ? `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug
+      ? `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug, p.root_path AS project_root, p.canonical_key AS project_canonical_key
          FROM observations o
          LEFT JOIN projects p ON p.id = o.project_id
          WHERE o.event_at >= ? AND o.event_at < ? AND o.status = ?
          ORDER BY o.event_at ASC, o.id ASC`
-      : `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug
+      : `SELECT o.*, p.name AS project_name, p.public_alias AS project_alias, p.slug AS project_slug, p.root_path AS project_root, p.canonical_key AS project_canonical_key
          FROM observations o
          LEFT JOIN projects p ON p.id = o.project_id
          WHERE o.event_at >= ? AND o.event_at < ? AND o.status NOT IN ('expired', 'superseded')

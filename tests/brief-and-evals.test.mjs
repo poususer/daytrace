@@ -506,13 +506,17 @@ test('review regressions: brief keeps existing SQLite bit-identical, enforces CL
     const env = { DAYTRACE_HOME: root };
     initBook({ bookId: 'work', dataRoot: root, repos: [repoDir], authors: ['tester@local.dev'] });
 
-    // 1. Existing ledger SQLite must be bit-for-bit identical before and after brief
-    const dbPath = path.join(root, 'books', 'work', 'ledger.sqlite3');
+    // 1. Existing ledger SQLite must be bit-for-bit identical AND zero -wal/-shm sidecars created after brief
+    const bookDir = path.join(root, 'books', 'work');
+    const dbPath = path.join(bookDir, 'ledger.sqlite3');
+    const filesBefore = fs.readdirSync(bookDir).sort();
     const shaBefore = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
     runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan'], env);
     runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan'], env);
     const shaAfter = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+    const filesAfter = fs.readdirSync(bookDir).sort();
     assert.equal(shaAfter, shaBefore);
+    assert.deepEqual(filesAfter, filesBefore);
 
     // 2. CLI stdout byte length strictly <= --max-bytes (4096 and 1024); < 512 fails closed
     const out4096 = runCli(
@@ -629,5 +633,109 @@ test('review regressions: brief keeps existing SQLite bit-identical, enforces CL
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('rereview regressions: same-name repo isolation, confirmedFacts max-bytes budget, trimmed private visibility, safe projectScope alias, and unknown --sources guard', () => {
+  const root = makeTempDir('daytrace-rr2-');
+  const dirA = path.join(root, 'a', 'importer-core');
+  const dirB = path.join(root, 'b', 'importer-core');
+  const eventsPath = path.join(root, 'ws-private.jsonl');
+  try {
+    // 1. Two distinct Git repos sharing identical basename "importer-core"
+    for (const [dir, msg] of [
+      [dirA, 'feat(a): REPO_A_SCOPE_SENTINEL_COMMIT'],
+      [dirB, 'feat(b): REPO_B_OTHER_SAME_NAME_COMMIT'],
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'tester@local.dev'], { cwd: dir, stdio: 'ignore' });
+      fs.writeFileSync(path.join(dir, 'f.txt'), msg + '\n', 'utf8');
+      execFileSync('git', ['add', 'f.txt'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['-c', 'core.hooksPath=', 'commit', '-m', msg], { cwd: dir, stdio: 'ignore' });
+    }
+
+    initBook({ bookId: 'work', dataRoot: root, repos: [dirA], authors: ['tester@local.dev'] });
+    // Register Repo A in ledger via scan
+    const env = { DAYTRACE_HOME: root };
+    runCli(['scan'], env);
+
+    // Asking brief for --project importer-core while passing --repo dirB must NOT pull in Repo B's commit!
+    const scopedBrief = JSON.parse(
+      runCli(['brief', '--project', 'importer-core', '--repo', dirB, '--sources', 'git'], env)
+    );
+    const scopedStr = JSON.stringify(scopedBrief);
+    assert.match(scopedStr, /REPO_A_SCOPE_SENTINEL_COMMIT/);
+    assert.equal(scopedStr.includes('REPO_B_OTHER_SAME_NAME_COMMIT'), false);
+
+    // 2. Confirmed facts exceeding maxBytes: 512 are strictly bounded <= 512 bytes
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'SENTINEL_INTERNAL_CODENAME',
+      summary: '这是一条非常长的已确认事实描述，用来验证当事实本身非常长时仍然不会突破字节预算上限。'.repeat(3),
+      qualifier: '限定条件也足够长，测试预算裁剪逻辑绝不截断半句话，而是整条控制。'.repeat(2),
+      nextStep: '下一步继续压测验证大文件性能边界。',
+      stage: 'verified',
+      visibility: 'reportable',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'SENTINEL_INTERNAL_CODENAME',
+      summary: '第二条同样较长的已确认事实，确认在 512 字节预算下会被安全截断并计数。'.repeat(3),
+      stage: 'committed',
+      visibility: 'reportable',
+    });
+    const out512 = runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan', '--max-bytes', '512'], env);
+    assert.ok(Buffer.byteLength(out512, 'utf8') <= 512);
+    const parsed512 = JSON.parse(out512);
+    assert.ok(parsed512.truncatedFactCount > 0);
+
+    // 3. projectScope uses approved context/alias and NEVER leaks raw internal codename slug
+    runCli(['context', 'set', 'SENTINEL_INTERNAL_CODENAME', '--phrase', '对外公开订单系统', '--from', '2026-12-26'], env);
+    const aliasedOut = runCli(
+      ['brief', '--day', '2026-12-26', '--project', 'SENTINEL_INTERNAL_CODENAME', '--sources', 'none', '--no-scan'],
+      env
+    );
+    assert.equal(aliasedOut.toLowerCase().includes('sentinel_internal_codename'), false);
+    const aliasedBrief = JSON.parse(aliasedOut);
+    assert.equal(aliasedBrief.projectScope, '对外公开订单系统');
+
+    // 4. events-file visibility with leading/trailing whitespace is trimmed and dropped
+    fs.writeFileSync(
+      eventsPath,
+      [
+        JSON.stringify({
+          time: '2026-12-26T10:00:00+08:00',
+          id: 'ws-priv',
+          project: 'orders',
+          actor: 'self',
+          kind: 'note',
+          label: 'SENTINEL_WS_PRIVATE',
+          visibility: ' private ',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const wsBrief = buildDraftBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+    });
+    assert.equal(JSON.stringify(wsBrief).includes('SENTINEL_WS_PRIVATE'), false);
+
+    // 5. Unknown --sources id throws explicit error
+    assert.throws(
+      () => buildDraftBrief({ bookId: 'work', dataRoot: root, anchorDay: '2026-12-26', sources: ['typo-source'] }),
+      /Unknown source/i
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

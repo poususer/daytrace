@@ -9,7 +9,7 @@
 - **Skill 优先，第一条回复即成稿**：`brief` 入口以只读方式拉取受预算约束、前置脱敏的极简起草包，不强制建库、不强制逐条确认；写稿、入账、登记已发三者彻底解耦。
 - **零运行依赖，跨平台通吃**：纯 Node.js（`≥ 22.15`）内置 `node:sqlite` 与 `node:zlib` zstd，无需配置额外 API Key，无需 `npm install` 第三方包，支持 Windows / macOS / Linux。
 - **隐私先于模型**：路径黑名单、密钥/PII 脱敏、本地路径剥离、`personal` 账本物理禁出均在进入模型上下文前完成；私密事项标题绝不泄漏到对外周报。
-- **按需启用数据源 + 通用事件流**：默认只开启 **Git**（身份未知时不冒认他人提交）；Orca / Codex / WorkBuddy / Antigravity / dsh / Claude Code 全部为严格只读的可选本地适配器，通过 `sources enable` 按需开启；同时支持 `--events-file <events.jsonl>` 接入任意外部工具导出。
+- **按需启用数据源 + 通用事件流**：全新账本默认只开启 **Git**（身份未知时不冒认他人提交）；Orca / Codex / WorkBuddy / Antigravity / dsh / Claude Code 全部为严格只读的可选本地适配器，通过 `sources enable` 按需开启（已有旧账本则沿用其 `config.json` 既有授权，随时可用 `sources disable` 收紧）；同时支持 `--events-file <events.jsonl>` 接入任意外部工具导出。
 - **可追溯的个人工作账本（按需使用）**：需要长期沉淀决策、事后更正/回滚、登记“日报已发”跨午夜水位线、或跨日回查“之前为什么停了方案 B”时，随时使用本地 SQLite 账本与离线模板。
 
 ## 目录结构
