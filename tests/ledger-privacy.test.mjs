@@ -1164,3 +1164,82 @@ test('window review regressions: exact cutoff boundary, future checkpoint guard,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('window carry-over & DB-level fallback: confirm --day includes previousSession item in today & report, DB future row falls back, and post-midnight back-confirm included', async () => {
+  const { parseLocalDay } = await import('../src/core/time.mjs');
+  const { getDayView, markDailySent } = await import('../src/core/service.mjs');
+
+  const ts = (dayStr, h, m) => {
+    const d = parseLocalDay(dayStr);
+    d.setHours(h, m, 0, 0);
+    return d.getTime();
+  };
+
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const cfgPath = path.join(root, 'books', 'work', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const nowMs = ts('2026-12-26', 15, 0);
+    const ledger = new Ledger('work', root);
+    ledger.ingestBatch({
+      sourceId: 'git-local',
+      adapter: 'git',
+      label: 'Git',
+      observations: [
+        { objectKey: 'prev-10', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-25', 10, 0), eventDay: '2026-12-25', projectName: 'gem-trade', label: '昨日上午10点提交' },
+        { objectKey: 'prev-16', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-25', 16, 0), eventDay: '2026-12-25', projectName: 'gem-trade', label: '昨日下午16点提交' },
+        { objectKey: 'prev-22', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-25', 22, 0), eventDay: '2026-12-25', projectName: 'gem-trade', label: '昨晚22点收尾提交' },
+        { objectKey: 'prev-01', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 1, 6), eventDay: '2026-12-26', projectName: 'gem-trade', label: '凌晨1点提交' },
+        { objectKey: 'cur-10', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 10, 0), eventDay: '2026-12-26', projectName: 'daytrace', label: '今早10点提交' },
+      ],
+      status: 'ok',
+    });
+    ledger.close();
+
+    // 1. Continuous >12h previous session (10:00 -> 16:00 -> 22:00 -> 01:06) preserves 10:00 item inside previousSessionCandidates
+    const v1 = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.equal(v1.window.mode, 'sleep_gap');
+    assert.equal(v1.previousSessionCount, 4);
+    const carryObs = v1.previousSessionCandidates['gem-trade'].find((o) => o.label === '昨晚22点收尾提交');
+    assert.ok(carryObs);
+
+    // 2. Carry-over confirm with effectiveDay='2026-12-26' enters today's confirmedFacts and default daily report
+    confirmCandidate({ bookId: 'work', dataRoot: root, obsId: carryObs.id, effectiveDay: '2026-12-26' });
+    const vAfterCarry = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.ok(vAfterCarry.confirmedFacts.some((f) => f.summary === '昨晚22点收尾提交'));
+    const repCarry = generateReport({ bookId: 'work', dataRoot: root, period: 'day', audience: 'wechat', nowMs });
+    assert.equal(repCarry.factCount, 1);
+    assert.match(repCarry.content, /昨晚22点收尾提交/);
+
+    // 3. DB-level future checkpoint row must NOT hide an earlier valid checkpoint
+    const validChk = markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-26', 0, 30), nowMs });
+    const rawLedger = new Ledger('work', root);
+    rawLedger.recordCheckpoint({ scope: 'daily', cutoffMs: ts('2026-12-27', 12, 0), note: 'injected-future' });
+    rawLedger.close();
+
+    const vWithFuture = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.equal(vWithFuture.window.mode, 'since_checkpoint');
+    assert.equal(vWithFuture.window.checkpointId, validChk.checkpointId);
+
+    // 4. After 12-26 00:30 checkpoint, back-confirming an effective_day=12-25 fact (recorded_at >= cutoff)
+    //    must still show up in today confirmedFacts and default daily report
+    const backObs = v1.previousSessionCandidates['gem-trade'].find((o) => o.label === '昨日上午10点提交');
+    confirmCandidate({ bookId: 'work', dataRoot: root, obsId: backObs.id }); // keeps effective_day=2026-12-25, recorded_at=now
+    const vBack = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.ok(vBack.confirmedFacts.some((f) => f.summary === '昨日上午10点提交'));
+    const repBack = generateReport({ bookId: 'work', dataRoot: root, period: 'day', audience: 'wechat', nowMs });
+    assert.match(repBack.content, /昨日上午10点提交/);
+
+    // 5. report --mark-sent rejects pack, personal, and week
+    assert.throws(() => generateReport({ bookId: 'work', dataRoot: root, period: 'day', audience: 'wechat', format: 'pack', markSent: true, nowMs }), /pack/i);
+    assert.throws(() => generateReport({ bookId: 'work', dataRoot: root, period: 'day', audience: 'personal', markSent: true, nowMs }), /external daily reports/i);
+    assert.throws(() => generateReport({ bookId: 'work', dataRoot: root, period: 'week', audience: 'wechat', markSent: true, nowMs }), /external daily reports/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -17,6 +17,7 @@ import {
   renderOfflineReport,
 } from './reporter.mjs';
 import {
+  addDays,
   dayRangeMs,
   detectSleepGapBoundary,
   formatLocalDay,
@@ -358,7 +359,8 @@ export function getDayView({
     } else if (latestCheckpoint) {
       // Consistent half-open window [cutoff_ms, nowMs + 1) across scanRange, pending query, and window metadata
       pending = ledger.listObservationsByTimeRange(latestCheckpoint.cutoff_ms, nowMs + 1, { status: 'pending' });
-      factStartDay = formatLocalDay(latestCheckpoint.cutoff_ms);
+      // Widen fact query by 1 day before cutoff day so back-confirmed facts recorded after cutoff are captured
+      factStartDay = addDays(formatLocalDay(latestCheckpoint.cutoff_ms), -1);
       factEndDay = resolvedDay;
       windowInfo = {
         mode: 'since_checkpoint',
@@ -380,12 +382,10 @@ export function getDayView({
 
       if (sleepGap) {
         pending = recentObs.filter((o) => o.status === 'pending' && o.event_at >= sleepGap.gapEndMs);
-        // Find the continuous previous session before the sleep gap (do NOT hard-cut at 00:00!)
+        // Find the continuous previous session before the sleep gap (no artificial 00:00 or 12h truncation)
         const earlierTimestamps = activityTimestamps.filter((t) => t <= sleepGap.gapStartMs);
         const earlierGap = detectSleepGapBoundary(earlierTimestamps, sleepGap.gapStartMs);
-        const prevSessionStartMs = earlierGap
-          ? earlierGap.gapEndMs
-          : Math.max(lookbackStartMs, sleepGap.gapStartMs - 12 * 3600 * 1000);
+        const prevSessionStartMs = earlierGap ? earlierGap.gapEndMs : lookbackStartMs;
         previousSessionPending = recentObs.filter(
           (o) => o.status === 'pending' && o.event_at >= prevSessionStartMs && o.event_at < sleepGap.gapEndMs
         );
@@ -703,9 +703,9 @@ export function generateReport({
       const chk = ledger.getLatestCheckpoint('daily', nowMs);
       if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
         activeCheckpoint = chk;
-        const chkDay = formatLocalDay(chk.cutoff_ms);
-        if (chkDay < queryStartDay) {
-          queryStartDay = chkDay;
+        const chkFloorDay = addDays(formatLocalDay(chk.cutoff_ms), -1);
+        if (chkFloorDay < queryStartDay) {
+          queryStartDay = chkFloorDay;
         }
       }
     }

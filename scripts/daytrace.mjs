@@ -135,7 +135,9 @@ function formatTodayHuman(view) {
 
   if (view.previousSessionCount > 0) {
     lines.push('');
-    lines.push(`【上一轮深夜收尾·已自动隔开 (${view.previousSessionCount}，如需捎带可手动 confirm)】`);
+    lines.push(
+      `【上一轮深夜收尾·已自动隔开 (${view.previousSessionCount}，如需捎带进今日请执行 confirm <obs_id> --day ${view.day})】`
+    );
     for (const p of Object.keys(view.previousSessionCandidates || {})) {
       lines.push(`  [${p}]`);
       for (const c of view.previousSessionCandidates[p]) {
@@ -178,9 +180,9 @@ function showHelp() {
   note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified|rolled_back]
        [--qualifier "<限定条件>"] [--next "<下一步>"] [--reportable] [--work "<事项标题>"] [--work-id <wrk_id>] [--json]
       一句话随手记（线下会议、失败探索、口头对齐；默认仅个人可见，加 --reportable 才进入对外汇报）
-  confirm <obs_id> [--summary "<改写>"] [--stage committed|explored|verified|blocked|decided|rolled_back]
+  confirm <obs_id> [--day YYYY-MM-DD] [--summary "<改写>"] [--stage committed|explored|verified|blocked|decided|rolled_back]
           [--qualifier "<限定条件>"] [--next "<下一步>"] [--private] [--work "<事项标题>"] [--work-id <wrk_id>] [--json]
-      将一条扫描候选确认为正式工作事实
+      将一条扫描候选确认为正式工作事实（捎带上一轮候选进今日时加 --day <今日>）
   ignore <obs_id> [--tombstone] [--json]
       忽略候选（加 --tombstone 彻底删除并防止重扫复活）
   correct <fact_id> [--summary "<新陈述>"] [--stage <阶段>] [--qualifier "<新限定>"] [--visibility reportable|private] [--retract] [--json]

@@ -42,7 +42,7 @@ description: >-
 2. **极简人机协同补录（每次最多一问）**：
    - 合并问一句：“今天有线下开会、无代码产出的探索，或者哪几条归属不明/不想发给领导的要调整吗？”
    - 根据用户回复落账：
-     - 确认候选：`node <SKILL_DIR>/scripts/daytrace.mjs confirm <obs_id> --stage <committed|explored|verified|blocked|decided|rolled_back> [--work-id <wrk_id>] [--qualifier "..."] [--next "..."]`
+     - 确认候选：`node <SKILL_DIR>/scripts/daytrace.mjs confirm <obs_id> [--day YYYY-MM-DD] --stage <committed|explored|verified|blocked|decided|rolled_back> [--work-id <wrk_id>] [--qualifier "..."] [--next "..."]`（如需把 `previousSessionCandidates` 中的上一轮深夜收尾捎带进今日日报，显式加 `--day <今日日期>`）
      - 补录线下工作/探索：`node <SKILL_DIR>/scripts/daytrace.mjs note "<内容>" --project <名> --stage <note|explored|decided|blocked> [--work-id <wrk_id>] [--qualifier "..."] [--reportable]`
      - 忽略/彻底隐藏：`node <SKILL_DIR>/scripts/daytrace.mjs ignore <obs_id> [--tombstone]`
 
