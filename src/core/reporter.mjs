@@ -43,8 +43,16 @@ const GENERIC_PROJECT_NAMES = new Set([
   '日常',
 ]);
 
-const VAGUE_ACTIVITY_ONLY_RE =
-  /^(?:推进|继续|进行|开展|处理|跟进|做|完成)?\s*(?:后端联调(?:测试)?|前端联调(?:测试)?|接口联调|联调测试|联调|模块框架评估|框架评估|架构与联调|代码审查|排查问题|问题排查|修\s*bug|修复问题|开会|对齐|讨论|调研|整理文档|日常维护)\s*[。.]?$/i;
+const VAGUE_LEADING_VERB_RE =
+  /^(?:继续|持续|推进|跟进|进行|开展|处理|安排|协助|配合|做|完成|今日|今天)+\s*/;
+const VAGUE_TRAILING_STAGE_RE =
+  /(?:\s*[（(][^）()]{1,24}[）)])+\s*$/;
+const VAGUE_ACTIVITY_ATOM =
+  '(?:前后端|后端|前端|接口|系统|服务|联调)?(?:联调(?:测试)?|测试|模块框架评估|框架评估|模块评估|架构评估|架构与联调|代码审查|代码走查|代码评审|排查问题|问题排查|故障排查|排障|修\\s*bug|修复问题|开会|例会|对齐|沟通|讨论|调研|整理文档|文档整理|日常维护|技术支持)';
+const VAGUE_ACTIVITY_ONLY_RE = new RegExp(
+  `^${VAGUE_ACTIVITY_ATOM}(?:\\s*(?:与|和|及|、|\/)\\s*${VAGUE_ACTIVITY_ATOM})*\\s*[。.]?$`,
+  'i'
+);
 
 export function normalizeReader(reader) {
   const r = String(reader || 'general').trim().toLowerCase();
@@ -97,7 +105,15 @@ export function isAmbiguousForExternal(row) {
 
   const summary = String(row.summary || '').trim();
   if (!summary) return true;
-  return VAGUE_ACTIVITY_ONLY_RE.test(summary);
+  let normalized = summary.replace(VAGUE_TRAILING_STAGE_RE, '').trim();
+  // Strip chained action prefixes like "继续跟进接口联调" -> "接口联调"
+  let prev;
+  do {
+    prev = normalized;
+    normalized = normalized.replace(VAGUE_LEADING_VERB_RE, '').trim();
+  } while (normalized !== prev);
+  if (!normalized) return true;
+  return VAGUE_ACTIVITY_ONLY_RE.test(normalized);
 }
 
 function resolveProjectSubject(row, audience, privacy = {}) {
@@ -170,6 +186,8 @@ export function prepareReportPlan({
     if (safeAudience !== 'personal' && isAmbiguousForExternal(row)) {
       authorCheckItems.push({
         factId: row.fact_id,
+        projectId: row.project_id || null,
+        workItemId: row.work_item_id || null,
         day: row.effective_day,
         project: row.project_name || 'general',
         summary: row.summary,
@@ -255,6 +273,11 @@ export function prepareReportPlan({
     if (row.project_id) projectIds.add(row.project_id);
     if (row.work_item_id) workItemIds.add(row.work_item_id);
   }
+  // Also record project/work IDs of held-back authorCheckItems so later context registration marks reports stale
+  for (const item of authorCheckItems) {
+    if (item.projectId) projectIds.add(item.projectId);
+    if (item.workItemId) workItemIds.add(item.workItemId);
+  }
 
   return {
     period,
@@ -271,14 +294,14 @@ export function prepareReportPlan({
   };
 }
 
-function buildLeadLine(plan) {
+function buildLeadLine(plan, privacy = {}) {
   const highlights = [];
   for (const g of plan.groups) {
     for (const w of g.works) {
       const latest = w.facts[w.facts.length - 1];
       const stageLabel = STAGE_LABELS[latest.stage] || latest.stage;
       const prefix = g.subject ? `${g.subject}` : '';
-      const shortSummary = cleanExternalLine(latest.summary, {}, { maxLength: 36 });
+      const shortSummary = cleanExternalLine(latest.summary, privacy, { maxLength: 36 });
       highlights.push(prefix ? `${prefix} ${stageLabel}（${shortSummary}）` : `${shortSummary}（${stageLabel}）`);
       if (highlights.length >= 2) break;
     }
@@ -322,7 +345,7 @@ export function renderOfflineReport({
   if (p.audience === 'wechat') {
     const header =
       p.reader === 'general' && p.publishableFacts.length >= 2
-        ? buildLeadLine(p)
+        ? buildLeadLine(p, privacy)
         : p.period === 'day'
           ? `${p.rangeStart} 日报`
           : `${p.rangeStart} ~ ${p.rangeEnd} 汇报`;
@@ -345,16 +368,14 @@ export function renderOfflineReport({
           }
         } else {
           const latest = work.facts[work.facts.length - 1];
-          const rollbackFact = work.facts.find((f) => f.stage === 'rolled_back');
-          const primary = rollbackFact || latest;
-          const st = stageMap[primary.stage] || primary.stage;
+          const st = stageMap[latest.stage] || latest.stage;
           const base = work.priorBaseline
             ? `此前${STAGE_LABELS[work.priorBaseline.stage] || work.priorBaseline.stage} → `
             : '';
           const stages = [...new Set(work.facts.map((f) => STAGE_LABELS[f.stage] || f.stage))];
           const progress = base || stages.length > 1 ? `（历程：${base}${stages.join(' → ')}）` : '';
           const head = group.subject ? `${group.subject}：` : '';
-          lines.push(`- ${head}${formatFactSentence(primary, p.audience, privacy)}${progress || `（${st}）`}`);
+          lines.push(`- ${head}${formatFactSentence(latest, p.audience, privacy)}${progress || `（${st}）`}`);
         }
       }
     }
@@ -372,7 +393,7 @@ export function renderOfflineReport({
           : `## 月度总结（${p.rangeStart} ~ ${p.rangeEnd}）`;
     lines.push(baseTitle);
     if (p.reader === 'general' && p.publishableFacts.length >= 2) {
-      lines.push(`> ${buildLeadLine(p)}`);
+      lines.push(`> ${buildLeadLine(p, privacy)}`);
     }
     lines.push('');
 
@@ -395,8 +416,7 @@ export function renderOfflineReport({
             }
           } else {
             const latest = work.facts[work.facts.length - 1];
-            const primary = work.facts.find((f) => f.stage === 'rolled_back') || latest;
-            const st = stageMap[primary.stage] || primary.stage;
+            const st = stageMap[latest.stage] || latest.stage;
             const base = work.priorBaseline
               ? `期初：${STAGE_LABELS[work.priorBaseline.stage] || work.priorBaseline.stage} → `
               : '';
@@ -405,11 +425,11 @@ export function renderOfflineReport({
               .join(' → ');
             lines.push(`**${st}｜${group.subject ? `${group.subject} · ` : ''}${work.title}**`);
             lines.push(`- 历程：${base}${timeline}`);
-            lines.push(`- 当前陈述：${formatFactSentence(primary, p.audience, privacy)}`);
+            lines.push(`- 当前陈述：${formatFactSentence(latest, p.audience, privacy)}`);
             lines.push('');
-            if (primary.next_step) {
+            if (latest.next_step) {
               nextSteps.push(
-                `${group.subject ? `${group.subject}: ` : ''}${cleanExternalLine(primary.next_step, privacy)}`
+                `${group.subject ? `${group.subject}: ` : ''}${cleanExternalLine(latest.next_step, privacy)}`
               );
             }
           }
@@ -429,7 +449,6 @@ export function renderOfflineReport({
             }
           } else {
             const latest = work.facts[work.facts.length - 1];
-            const primary = work.facts.find((f) => f.stage === 'rolled_back') || latest;
             const base = work.priorBaseline
               ? `期初：${STAGE_LABELS[work.priorBaseline.stage] || work.priorBaseline.stage} → `
               : '';
@@ -437,10 +456,10 @@ export function renderOfflineReport({
               .map((f) => `${f.effective_day.slice(5)} ${STAGE_LABELS[f.stage] || f.stage}`)
               .join(' → ');
             lines.push(`- **${work.title}**（${base}${timeline}）`);
-            lines.push(`  - 当前状态：${formatFactSentence(primary, p.audience, privacy)}`);
-            if (primary.next_step) {
+            lines.push(`  - 当前状态：${formatFactSentence(latest, p.audience, privacy)}`);
+            if (latest.next_step) {
               nextSteps.push(
-                `${group.subject ? `${group.subject}: ` : ''}${cleanExternalLine(primary.next_step, privacy)}`
+                `${group.subject ? `${group.subject}: ` : ''}${cleanExternalLine(latest.next_step, privacy)}`
               );
             }
           }
@@ -495,13 +514,16 @@ export function buildSanitizedModelPack({
   privacy = {},
   plan = null,
 }) {
-  const safeAudience = normalizeAudience(audience);
-  if (safeAudience === 'personal') {
+  const safeAudience = normalizeAudience(plan?.audience || audience);
+  if (safeAudience === 'personal' || plan?.audience === 'personal') {
     throw new Error(
       'Refusing to export "personal" audience as a model pack (privacy guard). Use offline "--format text" or "export" instead.'
     );
   }
-  const version = Number(packVersion) === 2 ? 2 : 1;
+  const version = Number(packVersion);
+  if (version !== 1 && version !== 2) {
+    throw new Error(`Unsupported pack version "${packVersion}". Expected 1 or 2.`);
+  }
   const p =
     plan ||
     prepareReportPlan({
@@ -513,6 +535,11 @@ export function buildSanitizedModelPack({
       facts,
       privacy,
     });
+  if (p.audience === 'personal') {
+    throw new Error(
+      'Refusing to export "personal" audience as a model pack (privacy guard). Use offline "--format text" or "export" instead.'
+    );
+  }
 
   const constraints = [
     '只能基于 facts 中的已确认条目进行改写，禁止编造未出现的工作、收益、部门归属或升级完成状态（例如不得把 committed 写成已验收/已上线）。',

@@ -704,3 +704,216 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('review regressions: lead line honors redactPatterns, multi-rev context revoke marks cross-day reports stale, vague variants isolated, rollback-then-verified shows latest, and pack guards', async () => {
+  const { buildSanitizedModelPack, prepareReportPlan } = await import('../src/core/reporter.mjs');
+  const { setProjectContext } = await import('../src/core/service.mjs');
+
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+
+    // Configure custom redactPatterns in book config
+    const cfgPath = path.join(root, 'books', 'work', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    cfg.privacy.redactPatterns = ['ACME_SECRET_CLIENT'];
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    // 1. Lead headline in WeChat & Feishu must redact custom redactPatterns even after correction
+    const f1 = addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'portal',
+      stage: 'verified',
+      summary: '初始提交',
+      visibility: 'reportable',
+    });
+    correctExistingFact({
+      bookId: 'work',
+      dataRoot: root,
+      factId: f1.factId,
+      summary: '交付 ACME_SECRET_CLIENT 报表导出功能',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'portal',
+      stage: 'note',
+      summary: '继续优化导出分页性能',
+      visibility: 'reportable',
+    });
+
+    const wc = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'wechat',
+      reader: 'general',
+    });
+    const fsRep = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'feishu',
+      reader: 'general',
+    });
+    assert.equal(wc.content.includes('ACME_SECRET_CLIENT'), false);
+    assert.equal(fsRep.content.includes('ACME_SECRET_CLIENT'), false);
+
+    // 2. Context derived from rev1 is revoked when rev2 changes stage and rev3 retracts, marking cross-day report stale
+    const srcFact = addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-22',
+      project: 'alpha',
+      stage: 'explored',
+      summary: '确定内部清算引擎用途',
+      visibility: 'reportable',
+    });
+    setProjectContext({
+      bookId: 'work',
+      dataRoot: root,
+      project: 'alpha',
+      phrase: '内部清算引擎',
+      validFrom: '2026-12-22',
+      sourceRevId: srcFact.revId,
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-25',
+      project: 'alpha',
+      stage: 'committed',
+      summary: '提交清算分片逻辑',
+      visibility: 'reportable',
+    });
+    const crossDayRep = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-25',
+      audience: 'wechat',
+    });
+    assert.match(crossDayRep.content, /内部清算引擎/);
+
+    // First edit only stage (creates rev2), then retract (creates rev3)
+    correctExistingFact({ bookId: 'work', dataRoot: root, factId: srcFact.factId, stage: 'decided' });
+    const retractRes = correctExistingFact({ bookId: 'work', dataRoot: root, factId: srcFact.factId, retract: true });
+    assert.ok(retractRes.affectedReports.includes(crossDayRep.reportId));
+    const afterRevoke = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-25',
+      audience: 'wechat',
+      save: false,
+    });
+    assert.doesNotMatch(afterRevoke.content, /内部清算引擎/);
+
+    // 3. Vague activity variants under general must be isolated into authorCheckItems
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'general',
+      stage: 'note',
+      summary: '继续跟进接口联调',
+      visibility: 'reportable',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'general',
+      stage: 'note',
+      summary: '联调测试（第一阶段）',
+      visibility: 'reportable',
+    });
+    const dayCheck = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'wechat',
+    });
+    assert.doesNotMatch(dayCheck.content, /继续跟进接口联调/);
+    assert.doesNotMatch(dayCheck.content, /联调测试（第一阶段）/);
+    assert.equal(dayCheck.authorCheckItems.length, 2);
+
+    // 4. Weekly report: committed -> rolled_back -> verified should report latest verified state while keeping timeline
+    const w1 = addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-22',
+      project: 'beta',
+      workTitle: '缓存升级',
+      stage: 'committed',
+      summary: '提交缓存升级代码',
+      visibility: 'reportable',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-23',
+      project: 'beta',
+      workItemId: w1.workItemId,
+      stage: 'rolled_back',
+      summary: '灰度发现抖动已回滚',
+      visibility: 'reportable',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-25',
+      project: 'beta',
+      workItemId: w1.workItemId,
+      stage: 'verified',
+      summary: '修复抖动后重新上线并验收通过',
+      visibility: 'reportable',
+    });
+    const weekBeta = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'week',
+      anchorDay: '2026-12-25',
+      audience: 'feishu',
+      project: 'beta',
+    });
+    assert.match(weekBeta.content, /12-22 已提交代码 → 12-23 已回滚 → 12-25 已验证/);
+    assert.match(weekBeta.content, /当前状态：修复抖动后重新上线并验收通过/);
+
+    // 5. Defensive pack checks: direct personal plan rejected & invalid packVersion rejected
+    const personalPlan = prepareReportPlan({
+      period: 'day',
+      rangeStart: '2026-12-26',
+      rangeEnd: '2026-12-26',
+      audience: 'personal',
+      facts: [],
+    });
+    assert.throws(
+      () => buildSanitizedModelPack({ period: 'day', rangeStart: '2026-12-26', rangeEnd: '2026-12-26', plan: personalPlan }),
+      /privacy guard/i
+    );
+    assert.throws(
+      () =>
+        generateReport({
+          bookId: 'work',
+          dataRoot: root,
+          period: 'day',
+          anchorDay: '2026-12-26',
+          audience: 'wechat',
+          format: 'pack',
+          packVersion: 3,
+        }),
+      /Unsupported pack version/i
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

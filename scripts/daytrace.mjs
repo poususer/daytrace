@@ -405,7 +405,7 @@ function main() {
       const reader = flags.reader ? String(flags.reader) : 'general';
       const project = flags.project ? String(flags.project) : null;
       const format = flags.format ? String(flags.format) : 'text';
-      const packVersion = flags['pack-version'] ? Number(flags['pack-version']) : 1;
+      const packVersion = flags['pack-version'] !== undefined ? Number(flags['pack-version']) : 1;
       const res = generateReport({
         bookId,
         period,

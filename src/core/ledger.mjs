@@ -874,15 +874,38 @@ export class Ledger {
           .run(patch.workStatus, now, fact.work_item_id);
       }
 
-      // If a fact is retracted, downgraded to private, or its summary changed, revoke any project_context derived from prevRev
+      const affectedSet = new Set();
+
+      // If a fact is retracted, downgraded to private, or its summary changed,
+      // revoke any project_context derived from ANY revision of this fact and mark affected project reports stale.
       if (retracted || visibility !== 'reportable' || (patch.summary !== undefined && patch.summary !== prevRev.summary)) {
-        this.db
-          .prepare(`UPDATE project_context SET revoked_at = ? WHERE source_rev_id = ? AND revoked_at IS NULL`)
-          .run(now, prevRev.id);
+        const revRows = this.db.prepare(`SELECT id FROM fact_revisions WHERE fact_id = ?`).all(factId);
+        const revIds = revRows.map((r) => r.id);
+        if (revIds.length > 0) {
+          const placeholders = revIds.map(() => '?').join(', ');
+          const ctxRows = this.db
+            .prepare(
+              `SELECT DISTINCT project_id FROM project_context
+               WHERE source_rev_id IN (${placeholders}) AND revoked_at IS NULL`
+            )
+            .all(...revIds);
+          if (ctxRows.length > 0) {
+            this.db
+              .prepare(
+                `UPDATE project_context SET revoked_at = ?
+                 WHERE source_rev_id IN (${placeholders}) AND revoked_at IS NULL`
+              )
+              .run(now, ...revIds);
+            for (const row of ctxRows) {
+              for (const repId of this.markReportsStaleForProject(row.project_id, `context_revoked:${row.project_id}`)) {
+                affectedSet.add(repId);
+              }
+            }
+          }
+        }
       }
 
       // Mark any reports referencing prevRev.id as stale
-      const affectedReports = [];
       const allReports = this.db.prepare(`SELECT id, input_fact_rev_ids_json FROM reports`).all();
       const markStale = this.db.prepare(`UPDATE reports SET stale = 1, stale_reason = ? WHERE id = ?`);
       for (const rep of allReports) {
@@ -894,11 +917,11 @@ export class Ledger {
         }
         if (revIds.includes(prevRev.id)) {
           markStale.run(`fact_corrected:${factId}`, rep.id);
-          affectedReports.push(rep.id);
+          affectedSet.add(rep.id);
         }
       }
 
-      return { factId, prevRevId: prevRev.id, newRevId, revNo: nextRevNo, affectedReports };
+      return { factId, prevRevId: prevRev.id, newRevId, revNo: nextRevNo, affectedReports: [...affectedSet] };
     });
   }
 
