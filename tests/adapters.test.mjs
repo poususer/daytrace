@@ -518,3 +518,104 @@ test('orca adapter captures bot & direct workspace sessions, folds dispatched wo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('git adapter maps child worktree projectRoot and projectAliases back to canonical main repository root', () => {
+  const dir = makeTempDir('daytrace-git-wt-');
+  try {
+    const mainRepo = path.join(dir, 'real-repo');
+    const wtDir = path.join(dir, 'worktrees', 'feat-child');
+    fs.mkdirSync(mainRepo, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: mainRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Alice'], { cwd: mainRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'alice@local.dev'], { cwd: mainRepo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(mainRepo, 'a.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['add', 'a.txt'], { cwd: mainRepo, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'core.hooksPath=', 'commit', '-m', 'chore(init): 初始提交'], {
+      cwd: mainRepo,
+      stdio: 'ignore',
+    });
+
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/child', wtDir], { cwd: mainRepo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(wtDir, 'b.txt'), 'v2\n', 'utf8');
+    execFileSync('git', ['add', 'b.txt'], { cwd: wtDir, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'core.hooksPath=', 'commit', '-m', 'feat(wt): 子工作区提交'], {
+      cwd: wtDir,
+      stdio: 'ignore',
+    });
+
+    const now = Date.now();
+    const today = new Date(now);
+    const dayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const { startMs, endMs } = dayRangeMs(dayStr);
+
+    const res = gitAdapter.scan({
+      startMs,
+      endMs,
+      config: { autoDiscoverFromAgents: true, includeDirtyStatus: false },
+      projectAliases: { [mainRepo]: '公开代号Alpha' },
+      discoveredCwds: [wtDir],
+      nowMs: now,
+    });
+
+    assert.equal(res.status, 'ok');
+    assert.ok(res.observations.length >= 2);
+    for (const obs of res.observations) {
+      assert.equal(obs.projectName, 'real-repo');
+      assert.equal(obs.projectRoot, mainRepo);
+      assert.equal(obs.projectAlias, '公开代号Alpha');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('orca adapter enriches historical sessions beyond newest 300 tasks in orchestration.db', () => {
+  const dir = makeTempDir('daytrace-orca-hist-');
+  try {
+    const histDay = '2026-12-10';
+    const { startMs, endMs } = dayRangeMs(histDay);
+    const inHist = startMs + 3600 * 1000;
+    const histUtc = new Date(inHist).toISOString().replace('T', ' ').slice(0, 19);
+
+    const orchDbPath = path.join(dir, 'orchestration.db');
+    const odb = new DatabaseSync(orchDbPath);
+    odb.exec(`
+      CREATE TABLE dispatch_contexts (id TEXT PRIMARY KEY, assignee_orca_session_id TEXT);
+      CREATE TABLE runs (id TEXT PRIMARY KEY, coordinator_orca_session_id TEXT);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, run_id TEXT, task_title TEXT, status TEXT, created_at TEXT);
+    `);
+    odb.prepare(`INSERT INTO runs VALUES ('run-old', 'sid-hist')`).run();
+    odb.prepare(`INSERT INTO tasks VALUES ('t-old', 'run-old', '十二月十日历史架构评审', 'completed', ?)`).run(histUtc);
+
+    // Insert 350 newer tasks after histDay to ensure no LIMIT 300 cutoff drops historical tasks
+    const insNew = odb.prepare(`INSERT INTO tasks VALUES (?, 'run-old', '较新任务', 'completed', '2026-12-26 09:00:00')`);
+    for (let i = 0; i < 350; i++) {
+      insNew.run(`t-new-${i}`);
+    }
+    odb.close();
+
+    const sessionsDbPath = path.join(dir, 'agent-session-domain.db');
+    const sdb = new DatabaseSync(sessionsDbPath);
+    sdb.exec(`
+      CREATE TABLE journal_chat_state (session_id TEXT PRIMARY KEY, workspace_id TEXT, last_activity_at INTEGER);
+      CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT);
+    `);
+    sdb.prepare(`INSERT INTO journal_chat_state VALUES ('sid-hist', 'folder:bot', ?)`).run(inHist);
+    sdb
+      .prepare(`INSERT INTO agent_session_records VALUES ('sid-hist', ?)`)
+      .run(JSON.stringify({ provider: 'antigravity', providerConversationTitle: { title: 'Resume inherited active Run and work' } }));
+    sdb.close();
+
+    const res = orca.scan({
+      startMs,
+      endMs,
+      config: { dataDir: dir, sessionsDbPath, orchestrationDbPath: orchDbPath },
+    });
+
+    assert.equal(res.status, 'ok');
+    assert.equal(res.observations.length, 1);
+    assert.equal(res.observations[0].label, '十二月十日历史架构评审');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

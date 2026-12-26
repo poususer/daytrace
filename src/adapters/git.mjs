@@ -32,14 +32,13 @@ function resolveLogicalRepoInfo(repoPath) {
     const commonDir = runGit(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
     if (commonDir) {
       const normalizedCommon = normalizeFsPath(commonDir);
-      // If commonDir ends with /.git, its parent directory is the canonical main repo root
-      // (maps Orca child worktrees like workspaces/crossborder-erp/arch-merge-chg001 back to the real repo name)
       const mainRoot =
         path.basename(normalizedCommon).toLowerCase() === '.git'
           ? path.dirname(normalizedCommon)
           : repoPath;
       return {
         logicalKey: canonicalPathKey(normalizedCommon),
+        mainRoot,
         displayName: deriveProjectName(mainRoot),
       };
     }
@@ -48,6 +47,7 @@ function resolveLogicalRepoInfo(repoPath) {
   }
   return {
     logicalKey: canonicalPathKey(repoPath),
+    mainRoot: repoPath,
     displayName: deriveProjectName(repoPath),
   };
 }
@@ -139,7 +139,11 @@ export function scan({
     if (isPathExcluded(root, privacy.excludePaths)) return;
     const info = resolveLogicalRepoInfo(root);
     if (!candidateRoots.has(info.logicalKey)) {
-      candidateRoots.set(info.logicalKey, { repoRoot: root, displayName: info.displayName });
+      candidateRoots.set(info.logicalKey, {
+        repoRoot: info.mainRoot,
+        statusRoot: root,
+        displayName: info.displayName,
+      });
     }
   };
 
@@ -171,15 +175,16 @@ export function scan({
   const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_GIT_TIMEOUT_MS;
 
   for (const [logicalKey, entry] of candidateRoots.entries()) {
-    const { repoRoot, displayName } = entry;
-    if (!fs.existsSync(repoRoot)) continue;
+    const { repoRoot, statusRoot, displayName } = entry;
+    const gitExecDir = fs.existsSync(repoRoot) ? repoRoot : statusRoot;
+    if (!fs.existsSync(gitExecDir)) continue;
     const projectName = displayName || deriveProjectName(repoRoot);
-    const projectAlias = projectAliases[repoRoot] || projectAliases[projectName] || null;
-    const selfIds = resolveRepoSelfIdentities(repoRoot, config.authors);
+    const projectAlias = projectAliases[repoRoot] || projectAliases[statusRoot] || projectAliases[projectName] || null;
+    const selfIds = resolveRepoSelfIdentities(gitExecDir, config.authors);
 
     try {
       const raw = runGit(
-        repoRoot,
+        gitExecDir,
         [
           'log',
           '--all',
@@ -234,7 +239,7 @@ export function scan({
       }
 
       if (config.includeDirtyStatus !== false && isTimestampInRange(nowMs, startMs, endMs)) {
-        const dirty = inspectDirtyStatus(repoRoot);
+        const dirty = inspectDirtyStatus(fs.existsSync(statusRoot) ? statusRoot : gitExecDir);
         if (dirty) {
           const day = formatLocalDay(nowMs);
           observations.push({

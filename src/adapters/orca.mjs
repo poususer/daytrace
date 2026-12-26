@@ -123,19 +123,24 @@ function readOrchestrationIndex(orchDbPath, { startMs, endMs }) {
       const runCols = new Set(db.prepare(`PRAGMA table_info("runs")`).all().map((c) => c.name));
       const taskCols = new Set(db.prepare(`PRAGMA table_info("tasks")`).all().map((c) => c.name));
       if (runCols.has('coordinator_orca_session_id') && taskCols.has('run_id') && taskCols.has('created_at')) {
+        // Push UTC text date bounds into SQL (with a small cushion) so historical queries never miss rows outside recent N
+        const startUtcText = new Date(startMs - 60000).toISOString().replace('T', ' ').slice(0, 19);
+        const endUtcText = new Date(endMs + 60000).toISOString().replace('T', ' ').slice(0, 19);
+        const titleExpr = taskCols.has('task_title') ? 't.task_title' : 'NULL AS task_title';
+        const statusExpr = taskCols.has('status') ? 't.status' : 'NULL AS status';
         const rows = db
           .prepare(
             `SELECT r.coordinator_orca_session_id AS coord_sid,
-                    t.task_title,
-                    t.status,
+                    ${titleExpr},
+                    ${statusExpr},
                     t.created_at
              FROM runs r
              JOIN tasks t ON t.run_id = r.id
              WHERE r.coordinator_orca_session_id IS NOT NULL
-             ORDER BY t.rowid DESC
-             LIMIT 300`
+               AND (typeof(t.created_at) != 'text' OR (t.created_at >= ? AND t.created_at <= ?))
+             ORDER BY t.rowid DESC`
           )
-          .all();
+          .all(startUtcText, endUtcText);
 
         for (const row of rows) {
           const ts = parseSqliteUtcMs(row.created_at);
@@ -307,9 +312,21 @@ function scanOrcaSessions({
       return { found: true, gapCode: 'UNSUPPORTED_SCHEMA', observations: [], discoveredCwds: [], filteredWorkers: 0 };
     }
 
+    const jcsCols = new Set(db.prepare(`PRAGMA table_info("journal_chat_state")`).all().map((c) => c.name));
+    const recCols = new Set(db.prepare(`PRAGMA table_info("agent_session_records")`).all().map((c) => c.name));
+    if (
+      !jcsCols.has('session_id') ||
+      !jcsCols.has('last_activity_at') ||
+      !recCols.has('session_id') ||
+      !recCols.has('record_json')
+    ) {
+      return { found: true, gapCode: 'UNSUPPORTED_SCHEMA', observations: [], discoveredCwds: [], filteredWorkers: 0 };
+    }
+
+    const wsExpr = jcsCols.has('workspace_id') ? 'workspace_id' : 'NULL AS workspace_id';
     const activeRows = db
       .prepare(
-        `SELECT session_id, workspace_id, last_activity_at
+        `SELECT session_id, ${wsExpr}, last_activity_at
          FROM journal_chat_state
          WHERE last_activity_at >= ? AND last_activity_at < ?
          ORDER BY last_activity_at ASC`

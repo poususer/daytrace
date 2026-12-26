@@ -16,7 +16,7 @@
 | 数据源 | 读取方式 | 说明 |
 |---|---|---|
 | **Git 多仓库** | `git log --shortstat` + 可选工作区状态 | 支持手动配置仓库 + **从活跃 Agent 会话的 `cwd` 自动发现 `.git` 根** |
-| **Orca** | 只读 `bot-items.sqlite`（`items` + `item_links`） | 直接采集任务级事项、PR 关联与结单备注；**默认自动折叠 Orca 派发出来的底层 Worker 噪音，避免重复计数** |
+| **Orca** | 只读 `bot-items.sqlite` + `agent-session-domain.db` + `orchestration.db` | 同时采集任务级事项、Bot/工作区对话与编排子任务标题；依据 `dispatch_contexts` 精确折叠派发 Worker，同时保留其工作区路径用于 Git 自动发现 |
 | **Codex** | 只读 `~/.codex/state_5.sqlite` (`threads`) | 1 条 SQL 秒出，自动过滤 Orca 子 Worker 但保留其仓库路径用于 Git 自动发现 |
 | **Antigravity (反重力)** | 只读 `conversation_summaries.db`（双安装自动去重） | 自动剔除临时目录/暖机脚本/分支命名等内部工具调用 |
 | **WorkBuddy / WorkBuddy AI** | 只读 `~/.workbuddy[-ai]/workbuddy.db` (`sessions`) | 双安装独立隔离识别 |
