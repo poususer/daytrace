@@ -9,9 +9,9 @@ Zero-dependency Node.js (>=22.15) ESM package providing a local-first work ledge
 - `src/core/time.mjs`: DST-safe local calendar day half-open intervals, week/month ranges, multi-unit timestamp normalization.
 - `src/core/privacy.mjs`: Pre-ingestion path exclusion, private key dropping, token/PII redaction, prompt-injection/control-char stripping.
 - `src/core/noise.mjs`: Shared classifier separating direct user sessions, Orca-dispatched workers (folded by default while preserving valid project CWDs for Git discovery), and automated utility/temp runs (dropped completely).
-- `src/core/ledger.mjs`: Single-source-of-truth SQLite (`node:sqlite` WAL) per book (`books/<id>/ledger.sqlite3`), transactional ingestion with idempotent `(source_id, object_key, generation)` uniqueness, tombstones, fact revisions, stale report tracking, 30-day pending observation pruning.
-- `src/core/service.mjs`: Use-case orchestration across adapters, auto-discovery of Git repos from agent CWDs, confirmation/correction workflows, reporting and search.
-- `src/core/reporter.mjs`: Offline templates (`wechat`, `feishu`, `personal`) and minimal sanitized model packs (`--format pack`).
+- `src/core/ledger.mjs`: Single-source-of-truth SQLite (`node:sqlite` WAL, schema v2) per book (`books/<id>/ledger.sqlite3`), transactional ingestion with idempotent `(source_id, object_key, generation)` uniqueness, tombstones, fact revisions, versioned `project_context` phrases (effective-date lookup, disable, full privacy revoke), strict same-project `--work-id` checks, visibility-matched prior baseline queries, stale report tracking, 30-day pending observation pruning.
+- `src/core/service.mjs`: Use-case orchestration across adapters, auto-discovery of Git repos from agent CWDs, confirmation/correction workflows, `today --view local|shareable`, strict project scoping, `personal + pack` privacy guard, and search.
+- `src/core/reporter.mjs`: Single unified report planner (`prepareReportPlan`) shared by offline templates (`wechat`, `feishu`, `personal`) and sanitized model packs (`v1` & `v2`), supporting `--reader general|handoff`, holding back subject-less ambiguous facts to author check items, and preserving full qualifiers without tail truncation.
 - `src/adapters/*.mjs`: Read-only defensive source adapters (`orca`, `codex`, `workbuddy`, `antigravity`, `dsh`, `claude-code`, `git`).
 
 ## Invariants

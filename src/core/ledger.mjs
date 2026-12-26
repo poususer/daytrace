@@ -13,9 +13,9 @@ import {
   normalizeFsPath,
   sanitizeBookId,
 } from './paths.mjs';
-import { formatLocalDay } from './time.mjs';
+import { assertDayString, formatLocalDay } from './time.mjs';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 function newId(prefix) {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -218,6 +218,18 @@ export class Ledger {
 
       CREATE INDEX IF NOT EXISTS idx_fact_rev_fact ON fact_revisions(fact_id, rev_no);
 
+      CREATE TABLE IF NOT EXISTS project_context (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        phrase TEXT NOT NULL,
+        valid_from TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        source_rev_id TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_proj_ctx_lookup ON project_context(project_id, valid_from, created_at);
+
       CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY,
         period TEXT NOT NULL,
@@ -226,6 +238,7 @@ export class Ledger {
         audience TEXT NOT NULL,
         content TEXT NOT NULL,
         input_fact_rev_ids_json TEXT NOT NULL DEFAULT '[]',
+        meta_json TEXT,
         stale INTEGER NOT NULL DEFAULT 0,
         stale_reason TEXT,
         created_at INTEGER NOT NULL
@@ -239,10 +252,20 @@ export class Ledger {
       );
     `);
 
+    // Incremental migration for v1 -> v2 ledgers
+    const reportCols = new Set(
+      this.db.prepare(`PRAGMA table_info("reports")`).all().map((c) => c.name)
+    );
+    if (!reportCols.has('meta_json')) {
+      this.db.exec(`ALTER TABLE reports ADD COLUMN meta_json TEXT`);
+    }
+
     const setMeta = this.db.prepare(`INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)`);
-    setMeta.run('schema_version', String(SCHEMA_VERSION));
     setMeta.run('book_id', this.bookId);
     setMeta.run('created_at', String(Date.now()));
+    this.db
+      .prepare(`INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)`)
+      .run(String(SCHEMA_VERSION));
   }
 
   transaction(fn) {
@@ -309,6 +332,183 @@ export class Ledger {
       .run(id, slug, displayName, publicAlias || null, normalizedRoot, cKey, now);
 
     return this.db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id);
+  }
+
+  resolveProject(ref) {
+    const raw = String(ref || '').trim();
+    if (!raw) throw new Error('Project reference cannot be empty.');
+
+    const byId = this.db.prepare(`SELECT * FROM projects WHERE id = ?`).get(raw);
+    if (byId) return byId;
+
+    const exact = this.db
+      .prepare(`SELECT * FROM projects WHERE slug = ? OR name = ? OR public_alias = ?`)
+      .all(raw, raw, raw);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) {
+      const choices = exact.map((p) => `${p.id} (${p.slug})`).join(', ');
+      throw new Error(`Ambiguous project "${raw}", matched multiple projects: ${choices}. Use exact project id or slug.`);
+    }
+
+    const lower = raw.toLowerCase();
+    const ci = this.db
+      .prepare(
+        `SELECT * FROM projects
+         WHERE lower(slug) = ? OR lower(name) = ? OR lower(COALESCE(public_alias, '')) = ?`
+      )
+      .all(lower, lower, lower);
+    if (ci.length === 1) return ci[0];
+    if (ci.length > 1) {
+      const choices = ci.map((p) => `${p.id} (${p.slug})`).join(', ');
+      throw new Error(`Ambiguous project "${raw}", matched multiple projects: ${choices}. Use exact project id or slug.`);
+    }
+
+    throw new Error(`Project not found: "${raw}".`);
+  }
+
+  listProjects(day = formatLocalDay()) {
+    const rows = this.db.prepare(`SELECT * FROM projects ORDER BY created_at ASC`).all();
+    return rows.map((p) => {
+      const ctx = this.getProjectContextForDay(p.id, day);
+      return {
+        ...p,
+        active_context_id: ctx?.id || null,
+        active_context_phrase: ctx?.phrase || null,
+        active_context_valid_from: ctx?.validFrom || null,
+      };
+    });
+  }
+
+  getProjectContextForDay(projectId, day) {
+    if (!projectId) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, phrase, valid_from, created_at, source_rev_id
+         FROM project_context
+         WHERE project_id = ? AND revoked_at IS NULL AND valid_from <= ?
+         ORDER BY valid_from DESC, created_at DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get(projectId, day);
+    if (!row || !String(row.phrase || '').trim()) return null;
+    return {
+      id: row.id,
+      phrase: row.phrase,
+      validFrom: row.valid_from,
+      sourceRevId: row.source_rev_id || null,
+    };
+  }
+
+  markReportsStaleForProject(projectId, reason, { minRangeEnd = null } = {}) {
+    const allReports = this.db.prepare(`SELECT id, range_end, meta_json FROM reports`).all();
+    const markStmt = this.db.prepare(`UPDATE reports SET stale = 1, stale_reason = ? WHERE id = ?`);
+    const affected = [];
+    for (const rep of allReports) {
+      if (minRangeEnd && rep.range_end < minRangeEnd) continue;
+      let match = false;
+      if (!rep.meta_json) {
+        // Legacy v1 report without project dependency metadata -> conservatively mark stale
+        match = true;
+      } else {
+        try {
+          const meta = JSON.parse(rep.meta_json);
+          if (Array.isArray(meta.projectIds) && meta.projectIds.includes(projectId)) {
+            match = true;
+          }
+        } catch {
+          match = true;
+        }
+      }
+      if (match) {
+        markStmt.run(reason, rep.id);
+        affected.push(rep.id);
+      }
+    }
+    return affected;
+  }
+
+  setProjectContext({ projectRef, phrase, validFrom = formatLocalDay(), sourceRevId = null, allowEmpty = false }) {
+    assertDayString(validFrom);
+    const trimmed = String(phrase ?? '').trim();
+    if (!allowEmpty && !trimmed) {
+      throw new Error('Context phrase cannot be empty. Use disable or revoke to stop using a phrase.');
+    }
+    return this.transaction(() => {
+      const project = this.resolveProject(projectRef);
+      const id = newId('ctx');
+      const now = Date.now();
+      this.db
+        .prepare(
+          `INSERT INTO project_context (id, project_id, phrase, valid_from, created_at, revoked_at, source_rev_id)
+           VALUES (?, ?, ?, ?, ?, NULL, ?)`
+        )
+        .run(id, project.id, trimmed, validFrom, now, sourceRevId || null);
+
+      const affectedReports = this.markReportsStaleForProject(
+        project.id,
+        trimmed ? `context_updated:${project.id}` : `context_disabled:${project.id}`,
+        { minRangeEnd: validFrom }
+      );
+
+      return {
+        contextId: id,
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        phrase: trimmed,
+        validFrom,
+        affectedReports,
+      };
+    });
+  }
+
+  revokeProjectContext({ projectRef }) {
+    return this.transaction(() => {
+      const project = this.resolveProject(projectRef);
+      const now = Date.now();
+      const res = this.db
+        .prepare(`UPDATE project_context SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL`)
+        .run(now, project.id);
+
+      const affectedReports = this.markReportsStaleForProject(
+        project.id,
+        `context_revoked:${project.id}`
+      );
+
+      return {
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        revokedCount: res.changes,
+        affectedReports,
+      };
+    });
+  }
+
+  listProjectContexts({ projectRef = null, includeRevoked = false } = {}) {
+    let projectFilter = null;
+    if (projectRef) {
+      projectFilter = this.resolveProject(projectRef).id;
+    }
+    const clauses = [];
+    const params = [];
+    if (projectFilter) {
+      clauses.push('c.project_id = ?');
+      params.push(projectFilter);
+    }
+    if (!includeRevoked) {
+      clauses.push('c.revoked_at IS NULL');
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    return this.db
+      .prepare(
+        `SELECT c.*, p.slug AS project_slug, p.name AS project_name, p.public_alias AS project_alias
+         FROM project_context c
+         JOIN projects p ON p.id = c.project_id
+         ${whereSql}
+         ORDER BY p.slug ASC, c.valid_from DESC, c.created_at DESC`
+      )
+      .all(...params);
   }
 
   getSource(sourceId) {
@@ -411,11 +611,20 @@ export class Ledger {
     return status ? this.db.prepare(sql).all(day, status) : this.db.prepare(sql).all(day);
   }
 
-  ensureWorkItem({ id, projectId, title, status = 'active' }) {
+  ensureWorkItem({ id, projectId, title, status = 'active', strictId = false }) {
     const now = Date.now();
     if (id) {
       const existing = this.db.prepare(`SELECT * FROM work_items WHERE id = ?`).get(id);
-      if (existing) {
+      if (!existing) {
+        if (strictId) {
+          throw new Error(`Work item not found: "${id}".`);
+        }
+      } else {
+        if (strictId && (existing.project_id || null) !== (projectId || null)) {
+          throw new Error(
+            `Work item "${id}" belongs to project "${existing.project_id}", not "${projectId}". Refusing cross-project bind.`
+          );
+        }
         if (status && status !== existing.status) {
           this.db
             .prepare(`UPDATE work_items SET status = ?, rev = rev + 1, updated_at = ? WHERE id = ?`)
@@ -454,7 +663,9 @@ export class Ledger {
     projectName,
     projectRoot,
     projectAlias,
+    projectId = null,
     workItemId,
+    strictWorkItemId = false,
     workTitle,
     workStatus = 'active',
     stage = 'note',
@@ -468,16 +679,22 @@ export class Ledger {
   }) {
     return this.transaction(() => {
       const now = Date.now();
-      const project = this.ensureProject({
-        name: projectName || 'general',
-        rootPath: projectRoot,
-        publicAlias: projectAlias,
-      });
+      const project = projectId
+        ? this.db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId)
+        : this.ensureProject({
+            name: projectName || 'general',
+            rootPath: projectRoot,
+            publicAlias: projectAlias,
+          });
+      if (!project) {
+        throw new Error(`Project not found: "${projectId}".`);
+      }
       const workItem = this.ensureWorkItem({
         id: workItemId,
         projectId: project.id,
         title: workTitle || summary.slice(0, 60),
         status: workStatus,
+        strictId: strictWorkItemId,
       });
 
       const factId = newId('fct');
@@ -528,6 +745,25 @@ export class Ledger {
         )
         .run(effectiveDay, effectiveDay);
 
+      // Also mark later reports that reference this workItem as stale if a late prior baseline fact was added
+      const laterReports = this.db
+        .prepare(`SELECT id, meta_json FROM reports WHERE range_start > ?`)
+        .all(effectiveDay);
+      const markLateBaseline = this.db.prepare(
+        `UPDATE reports SET stale = 1, stale_reason = COALESCE(stale_reason, 'late_baseline_added') WHERE id = ?`
+      );
+      for (const rep of laterReports) {
+        if (!rep.meta_json) continue;
+        try {
+          const meta = JSON.parse(rep.meta_json);
+          if (Array.isArray(meta.workItemIds) && meta.workItemIds.includes(workItem.id)) {
+            markLateBaseline.run(rep.id);
+          }
+        } catch {
+          // ignore malformed meta
+        }
+      }
+
       return {
         factId,
         revId,
@@ -557,10 +793,12 @@ export class Ledger {
           : 'explored';
     return this.createFact({
       effectiveDay: overrides.effectiveDay || obs.event_day,
+      projectId: !overrides.projectName && obs.project_id ? obs.project_id : null,
       projectName: overrides.projectName || obs.project_name || 'general',
       projectRoot: obs.project_root,
       projectAlias: obs.project_alias,
       workItemId: overrides.workItemId || obs.work_item_id,
+      strictWorkItemId: Boolean(overrides.workItemId),
       workTitle: overrides.workTitle || obs.label,
       workStatus: overrides.workStatus || 'active',
       stage: overrides.stage || defaultStage,
@@ -636,6 +874,13 @@ export class Ledger {
           .run(patch.workStatus, now, fact.work_item_id);
       }
 
+      // If a fact is retracted, downgraded to private, or its summary changed, revoke any project_context derived from prevRev
+      if (retracted || visibility !== 'reportable' || (patch.summary !== undefined && patch.summary !== prevRev.summary)) {
+        this.db
+          .prepare(`UPDATE project_context SET revoked_at = ? WHERE source_rev_id = ? AND revoked_at IS NULL`)
+          .run(now, prevRev.id);
+      }
+
       // Mark any reports referencing prevRev.id as stale
       const affectedReports = [];
       const allReports = this.db.prepare(`SELECT id, input_fact_rev_ids_json FROM reports`).all();
@@ -657,7 +902,7 @@ export class Ledger {
     });
   }
 
-  queryFactsByRange(startDay, endDay, { onlyReportable = false, includeRetracted = false } = {}) {
+  queryFactsByRange(startDay, endDay, { onlyReportable = false, includeRetracted = false, projectId = null } = {}) {
     const clauses = ['f.effective_day >= ?', 'f.effective_day <= ?'];
     const params = [startDay, endDay];
     if (onlyReportable) {
@@ -665,6 +910,10 @@ export class Ledger {
     }
     if (!includeRetracted) {
       clauses.push('r.retracted = 0');
+    }
+    if (projectId) {
+      clauses.push('f.project_id = ?');
+      params.push(projectId);
     }
 
     const rows = this.db
@@ -700,35 +949,69 @@ export class Ledger {
       )
       .all(...params);
 
-    // Attach prior baseline status for each work item before startDay (for weekly/monthly deltas)
+    // Attach prior baseline status for each work item before startDay, enforcing identical visibility & project scope
+    const baselineVisibilityClause = onlyReportable ? `AND f.visibility = 'reportable'` : '';
     const baselineStmt = this.db.prepare(
-      `SELECT r.stage, r.summary, f.effective_day
+      `SELECT r.id AS rev_id, r.stage, r.summary, f.effective_day
        FROM facts f
        JOIN fact_revisions r ON r.id = f.current_rev_id
-       WHERE f.work_item_id = ? AND f.effective_day < ? AND r.retracted = 0
+       WHERE f.work_item_id = ?
+         AND COALESCE(f.project_id, '') = COALESCE(?, '')
+         AND f.effective_day < ?
+         AND r.retracted = 0
+         ${baselineVisibilityClause}
        ORDER BY f.effective_day DESC, r.recorded_at DESC
        LIMIT 1`
     );
 
     const baselineCache = new Map();
+    const ctxCache = new Map();
     for (const row of rows) {
-      if (row.work_item_id && !baselineCache.has(row.work_item_id)) {
-        baselineCache.set(row.work_item_id, baselineStmt.get(row.work_item_id, startDay) || null);
+      if (row.work_item_id) {
+        const bKey = `${row.project_id || ''}:${row.work_item_id}`;
+        if (!baselineCache.has(bKey)) {
+          baselineCache.set(bKey, baselineStmt.get(row.work_item_id, row.project_id || null, startDay) || null);
+        }
+        row.prior_baseline = baselineCache.get(bKey);
+      } else {
+        row.prior_baseline = null;
       }
-      row.prior_baseline = row.work_item_id ? baselineCache.get(row.work_item_id) : null;
+
+      if (row.project_id) {
+        const cKey = `${row.project_id}:${row.effective_day}`;
+        if (!ctxCache.has(cKey)) {
+          ctxCache.set(cKey, this.getProjectContextForDay(row.project_id, row.effective_day));
+        }
+        const ctx = ctxCache.get(cKey);
+        row.project_context_id = ctx?.id || null;
+        row.project_context_phrase = ctx?.phrase || null;
+      } else {
+        row.project_context_id = null;
+        row.project_context_phrase = null;
+      }
     }
     return rows;
   }
 
-  saveReport({ period, rangeStart, rangeEnd, audience, content, inputFactRevIds }) {
+  saveReport({ period, rangeStart, rangeEnd, audience, content, inputFactRevIds, meta = null }) {
     const id = newId('rep');
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO reports (id, period, range_start, range_end, audience, content, input_fact_rev_ids_json, stale, stale_reason, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)`
+        `INSERT INTO reports (id, period, range_start, range_end, audience, content, input_fact_rev_ids_json, meta_json, stale, stale_reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)`
       )
-      .run(id, period, rangeStart, rangeEnd, audience, content, JSON.stringify(inputFactRevIds || []), now);
+      .run(
+        id,
+        period,
+        rangeStart,
+        rangeEnd,
+        audience,
+        content,
+        JSON.stringify(inputFactRevIds || []),
+        meta ? JSON.stringify(meta) : null,
+        now
+      );
     return this.db.prepare(`SELECT * FROM reports WHERE id = ?`).get(id);
   }
 

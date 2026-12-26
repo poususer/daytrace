@@ -104,3 +104,57 @@ test('full CLI journey: init -> note -> today -> confirm -> correct -> report(te
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('CLI supports context set/list/revoke, today --view shareable, reader handoff, pack v2, and rejects personal+pack', () => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'daytrace-cli-ctx-'));
+  try {
+    const env = { DAYTRACE_HOME: tempHome };
+    const initOut = JSON.parse(runCli(['init', '--book', 'work', '--json'], env));
+    const cfgPath = path.join(initOut.bookDir, 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    runCli(
+      [
+        'note',
+        '重启服务后对局状态可自动恢复',
+        '--project',
+        'gem-trade',
+        '--day',
+        '2026-12-26',
+        '--stage',
+        'verified',
+        '--qualifier',
+        '已线上验收',
+        '--reportable',
+      ],
+      env
+    );
+
+    const ctxSet = JSON.parse(
+      runCli(['context', 'set', 'gem-trade', '--phrase', '对局游戏《璀璨宝石》', '--from', '2026-12-26', '--json'], env)
+    );
+    assert.equal(ctxSet.phrase, '对局游戏《璀璨宝石》');
+
+    const handoffText = runCli(
+      ['report', '--period', 'day', '--day', '2026-12-26', '--audience', 'feishu', '--reader', 'handoff'],
+      env
+    );
+    assert.match(handoffText, /已验证｜对局游戏《璀璨宝石》/);
+
+    const shareable = JSON.parse(runCli(['today', '--day', '2026-12-26', '--view', 'shareable', '--json'], env));
+    assert.equal(shareable.pack.v, 2);
+    assert.equal(shareable.pack.projects[0].subject, '对局游戏《璀璨宝石》');
+
+    assert.throws(() =>
+      runCli(['report', '--period', 'day', '--day', '2026-12-26', '--audience', 'personal', '--format', 'pack'], env)
+    );
+
+    const revoked = JSON.parse(runCli(['context', 'revoke', 'gem-trade', '--json'], env));
+    assert.equal(revoked.revokedCount, 1);
+  } finally {
+    fs.rmSync(tempHome, { recursive: true, force: true });
+  }
+});

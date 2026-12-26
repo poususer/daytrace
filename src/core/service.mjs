@@ -9,7 +9,13 @@ import {
 } from './ledger.mjs';
 import { getBookDir, getDataRoot, normalizeFsPath, sanitizeBookId } from './paths.mjs';
 import { sanitizeText } from './privacy.mjs';
-import { buildSanitizedModelPack, renderOfflineReport } from './reporter.mjs';
+import {
+  buildSanitizedModelPack,
+  normalizeAudience,
+  normalizeReader,
+  prepareReportPlan,
+  renderOfflineReport,
+} from './reporter.mjs';
 import { dayRangeMs, formatLocalDay, monthRangeDays, rangeDaysMs, weekRangeDays } from './time.mjs';
 
 export function resolveBookId(requestedBook, dataRoot = getDataRoot()) {
@@ -190,25 +196,74 @@ export function scanRange({
   }
 }
 
-export function getDayView({ bookId, dataRoot = getDataRoot(), day = formatLocalDay(), runScan = true, nowMs = Date.now() } = {}) {
+export function getDayView({
+  bookId,
+  dataRoot = getDataRoot(),
+  day = formatLocalDay(),
+  runScan = true,
+  view = 'local',
+  nowMs = Date.now(),
+} = {}) {
+  const safeView = String(view || 'local').trim().toLowerCase();
+  if (safeView !== 'local' && safeView !== 'shareable') {
+    throw new Error(`Invalid view "${view}". Expected "local" or "shareable".`);
+  }
+
   const resolvedBook = resolveBookId(bookId, dataRoot);
-  const scanSummary = runScan ? scanRange({ bookId: resolvedBook, dataRoot, startDay: day, endDay: day, nowMs }) : null;
+  const cfg = readBookConfig(resolvedBook, dataRoot);
+  const scanSummary =
+    runScan && safeView === 'local'
+      ? scanRange({ bookId: resolvedBook, dataRoot, startDay: day, endDay: day, nowMs })
+      : null;
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
+    if (safeView === 'shareable') {
+      const reportableFacts = ledger.queryFactsByRange(day, day, {
+        onlyReportable: true,
+        includeRetracted: false,
+      });
+      const plan = prepareReportPlan({
+        period: 'day',
+        rangeStart: day,
+        rangeEnd: day,
+        audience: 'wechat',
+        reader: 'general',
+        facts: reportableFacts,
+        privacy: cfg.privacy || {},
+      });
+      return {
+        bookId: resolvedBook,
+        day,
+        view: 'shareable',
+        pack: buildSanitizedModelPack({
+          period: 'day',
+          rangeStart: day,
+          rangeEnd: day,
+          audience: 'wechat',
+          reader: 'general',
+          packVersion: 2,
+          facts: reportableFacts,
+          privacy: cfg.privacy || {},
+          plan,
+        }),
+      };
+    }
+
     const observations = ledger.listObservationsByDay(day);
     const pending = observations.filter((o) => o.status === 'pending');
     const facts = ledger.queryFactsByRange(day, day, { onlyReportable: false, includeRetracted: false });
     const waitingWork = ledger.listWorkItems({ status: 'waiting' });
     const staleReports = ledger.listReports({ staleOnly: true, limit: 10 });
 
-    // Group pending candidates by project for low-friction review
+    // Group pending candidates by project for low-friction review, keeping projectId explicit
     const candidatesByProject = {};
     for (const obs of pending) {
       const pName = obs.project_alias || obs.project_name || 'general';
       if (!candidatesByProject[pName]) candidatesByProject[pName] = [];
       candidatesByProject[pName].push({
         id: obs.id,
+        projectId: obs.project_id,
         adapter: obs.adapter,
         kind: obs.kind,
         label: obs.label,
@@ -217,23 +272,38 @@ export function getDayView({ bookId, dataRoot = getDataRoot(), day = formatLocal
       });
     }
 
+    const externalCheck = prepareReportPlan({
+      period: 'day',
+      rangeStart: day,
+      rangeEnd: day,
+      audience: 'wechat',
+      reader: 'general',
+      facts: facts.filter((f) => f.visibility === 'reportable'),
+      privacy: cfg.privacy || {},
+    }).authorCheckItems;
+
     return {
       bookId: resolvedBook,
       day,
+      view: 'local',
       scan: scanSummary,
       pendingCount: pending.length,
       candidatesByProject,
       confirmedFacts: facts.map((f) => ({
         factId: f.fact_id,
-        project: f.project_alias || f.project_name || 'general',
+        workItemId: f.work_item_id,
+        projectId: f.project_id,
+        project: f.project_context_phrase || f.project_alias || f.project_name || 'general',
         stage: f.stage,
         visibility: f.visibility,
         summary: f.summary,
         qualifier: f.qualifier,
         nextStep: f.next_step,
       })),
+      authorCheckItems: externalCheck,
       waitingItems: waitingWork.map((w) => ({
         workId: w.id,
+        projectId: w.project_id,
         project: w.project_alias || w.project_name || 'general',
         title: w.title,
       })),
@@ -255,6 +325,7 @@ export function addNote({
   dataRoot = getDataRoot(),
   day = formatLocalDay(),
   project = 'general',
+  workItemId = null,
   workTitle,
   workStatus = 'active',
   stage = 'note',
@@ -275,10 +346,24 @@ export function addNote({
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
+    let resolvedProjectId = null;
+    if (project && project !== 'general') {
+      try {
+        resolvedProjectId = ledger.resolveProject(project).id;
+      } catch (err) {
+        // Allow creating a new named project when --work-id is not explicitly pinning an existing one;
+        // if ambiguous, always rethrow.
+        if (/Ambiguous project/i.test(err.message) || workItemId) throw err;
+      }
+    }
+
     const res = ledger.createFact({
       effectiveDay: day,
+      projectId: resolvedProjectId,
       projectName: project,
       projectAlias: cfg.projectAliases?.[project] || null,
+      workItemId: workItemId || null,
+      strictWorkItemId: Boolean(workItemId),
       workTitle: workTitle || cleanSummary.slice(0, 60),
       workStatus,
       stage,
@@ -300,6 +385,7 @@ export function confirmCandidate({
   dataRoot = getDataRoot(),
   obsId,
   summary,
+  workItemId = null,
   workTitle,
   workStatus,
   stage,
@@ -315,6 +401,7 @@ export function confirmCandidate({
       bookId: resolvedBook,
       ...ledger.confirmObservation(obsId, {
         summary,
+        workItemId: workItemId || undefined,
         workTitle,
         workStatus,
         stage,
@@ -381,9 +468,23 @@ export function generateReport({
   startDay = null,
   endDay = null,
   audience = 'wechat',
+  reader = 'general',
+  project = null,
   format = 'text',
+  packVersion = 1,
   save = true,
 } = {}) {
+  const safeAudience = normalizeAudience(audience);
+  const safeReader = normalizeReader(reader);
+  if (format === 'pack' && safeAudience === 'personal') {
+    throw new Error(
+      'Refusing to export "personal" audience as a model pack (privacy guard). Use offline "--format text" or "export" instead.'
+    );
+  }
+  if (format !== 'text' && format !== 'pack') {
+    throw new Error(`Invalid format "${format}". Expected "text" or "pack".`);
+  }
+
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
 
@@ -406,22 +507,44 @@ export function generateReport({
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
-    const onlyReportable = audience !== 'personal';
+    let scopedProject = null;
+    if (project) {
+      scopedProject = ledger.resolveProject(project);
+    }
+
+    const onlyReportable = safeAudience !== 'personal';
     const facts = ledger.queryFactsByRange(rangeStart, rangeEnd, {
       onlyReportable,
       includeRetracted: false,
+      projectId: scopedProject ? scopedProject.id : null,
+    });
+
+    const plan = prepareReportPlan({
+      period,
+      rangeStart,
+      rangeEnd,
+      audience: safeAudience,
+      reader: safeReader,
+      facts,
+      privacy: cfg.privacy || {},
     });
 
     if (format === 'pack') {
       return {
         bookId: resolvedBook,
+        reader: safeReader,
+        projectScope: scopedProject ? scopedProject.slug : null,
+        authorCheckItems: plan.authorCheckItems,
         pack: buildSanitizedModelPack({
           period,
           rangeStart,
           rangeEnd,
-          audience,
+          audience: safeAudience,
+          reader: safeReader,
+          packVersion,
           facts,
           privacy: cfg.privacy || {},
+          plan,
         }),
       };
     }
@@ -430,20 +553,28 @@ export function generateReport({
       period,
       rangeStart,
       rangeEnd,
-      audience,
+      audience: safeAudience,
+      reader: safeReader,
       facts,
       privacy: cfg.privacy || {},
+      plan,
     });
 
     let savedReport = null;
-    if (save && facts.length > 0) {
+    if (save && plan.publishableFacts.length > 0) {
       savedReport = ledger.saveReport({
         period,
         rangeStart,
         rangeEnd,
-        audience,
+        audience: safeAudience,
         content,
-        inputFactRevIds: facts.map((f) => f.rev_id),
+        inputFactRevIds: plan.inputFactRevIds,
+        meta: {
+          reader: safeReader,
+          scopedProjectId: scopedProject?.id || null,
+          projectIds: plan.projectIds,
+          workItemIds: plan.workItemIds,
+        },
       });
     }
 
@@ -452,10 +583,110 @@ export function generateReport({
       period,
       rangeStart,
       rangeEnd,
-      audience,
-      factCount: facts.length,
+      audience: safeAudience,
+      reader: safeReader,
+      projectScope: scopedProject ? scopedProject.slug : null,
+      factCount: plan.publishableFacts.length,
+      authorCheckItems: plan.authorCheckItems,
       reportId: savedReport?.id || null,
       content,
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function setProjectContext({
+  bookId,
+  dataRoot = getDataRoot(),
+  project,
+  phrase,
+  validFrom = formatLocalDay(),
+  sourceRevId = null,
+} = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const cfg = readBookConfig(resolvedBook, dataRoot);
+  const cleanPhrase = sanitizeText(phrase, {
+    maxLength: 100,
+    redactPatterns: cfg.privacy?.redactPatterns,
+    redactPrivateIps: true,
+    stripPaths: true,
+  }).text;
+  if (!cleanPhrase) throw new Error('Project context phrase cannot be empty.');
+
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      ...ledger.setProjectContext({
+        projectRef: project,
+        phrase: cleanPhrase,
+        validFrom,
+        sourceRevId,
+        allowEmpty: false,
+      }),
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function disableProjectContext({
+  bookId,
+  dataRoot = getDataRoot(),
+  project,
+  validFrom = formatLocalDay(),
+} = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      ...ledger.setProjectContext({
+        projectRef: project,
+        phrase: '',
+        validFrom,
+        allowEmpty: true,
+      }),
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function revokeProjectContext({ bookId, dataRoot = getDataRoot(), project } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      ...ledger.revokeProjectContext({ projectRef: project }),
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function listProjectContexts({ bookId, dataRoot = getDataRoot(), project = null, includeRevoked = false } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      contexts: ledger.listProjectContexts({ projectRef: project, includeRevoked }),
+    };
+  } finally {
+    ledger.close();
+  }
+}
+
+export function listProjects({ bookId, dataRoot = getDataRoot(), day = formatLocalDay() } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  const ledger = new Ledger(resolvedBook, dataRoot);
+  try {
+    return {
+      bookId: resolvedBook,
+      projects: ledger.listProjects(day),
     };
   } finally {
     ledger.close();

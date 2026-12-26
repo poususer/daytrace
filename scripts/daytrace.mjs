@@ -4,14 +4,19 @@ import {
   addNote,
   confirmCandidate,
   correctExistingFact,
+  disableProjectContext,
   exportMarkdown,
   generateReport,
   getDayView,
   ignoreCandidate,
   initBook,
   listBooks,
+  listProjectContexts,
+  listProjects,
+  revokeProjectContext,
   scanRange,
   searchLedger,
+  setProjectContext,
 } from '../src/core/service.mjs';
 import { formatLocalDay } from '../src/core/time.mjs';
 
@@ -74,6 +79,9 @@ function printOutput(data, asJson, humanFormatter) {
 }
 
 function formatTodayHuman(view) {
+  if (view.view === 'shareable') {
+    return JSON.stringify(view.pack, null, 2);
+  }
   const lines = [`=== daytrace (${view.bookId}) · ${view.day} ===`];
   if (view.scan?.sources?.length) {
     const srcText = view.scan.sources
@@ -94,6 +102,14 @@ function formatTodayHuman(view) {
       const qual = f.qualifier ? `（${f.qualifier}）` : '';
       const next = f.nextStep ? ` → ${f.nextStep}` : '';
       lines.push(`  - [${f.project} | ${f.stage} | ${f.visibility}] ${f.summary}${qual}${next}  (${f.factId})`);
+    }
+  }
+
+  if (view.authorCheckItems?.length > 0) {
+    lines.push('');
+    lines.push(`【仅作者可见·待补归属核对 (${view.authorCheckItems.length})】`);
+    for (const item of view.authorCheckItems) {
+      lines.push(`  - (${item.factId}) ${item.prompt}`);
     }
   }
 
@@ -136,23 +152,34 @@ function showHelp() {
 命令:
   init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>]
       初始化工作账本（支持 work / personal 等多账本隔离）
-  today [--book work] [--day YYYY-MM-DD] [--no-scan] [--json]
-      增量扫描今日（或指定日）线索并列出待核候选、已确认事实与等待事项
+  today [--book work] [--day YYYY-MM-DD] [--view local|shareable] [--no-scan] [--json]
+      增量扫描今日线索；--view shareable 仅输出已核准可对外分享的材料包
   scan [--book work] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD] [--json]
       仅执行多源增量扫描入库
-  note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified]
-       [--qualifier "<限定条件>"] [--next "<下一步>"] [--reportable] [--work "<事项标题>"] [--json]
+  note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified|rolled_back]
+       [--qualifier "<限定条件>"] [--next "<下一步>"] [--reportable] [--work "<事项标题>"] [--work-id <wrk_id>] [--json]
       一句话随手记（线下会议、失败探索、口头对齐；默认仅个人可见，加 --reportable 才进入对外汇报）
   confirm <obs_id> [--summary "<改写>"] [--stage committed|explored|verified|blocked|decided|rolled_back]
-          [--qualifier "<限定条件>"] [--next "<下一步>"] [--private] [--work "<事项标题>"] [--json]
+          [--qualifier "<限定条件>"] [--next "<下一步>"] [--private] [--work "<事项标题>"] [--work-id <wrk_id>] [--json]
       将一条扫描候选确认为正式工作事实
   ignore <obs_id> [--tombstone] [--json]
       忽略候选（加 --tombstone 彻底删除并防止重扫复活）
-  correct <fact_id> [--summary "<新陈述>"] [--stage <阶段>] [--qualifier "<新限定>"] [--retract] [--json]
+  correct <fact_id> [--summary "<新陈述>"] [--stage <阶段>] [--qualifier "<新限定>"] [--visibility reportable|private] [--retract] [--json]
       更正或撤回已确认事实，并自动标记受影响的历史报告
   report [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
-         [--audience wechat|feishu|personal] [--format text|pack] [--no-save] [--json]
-      生成离线日报/周报/月报（--format pack 输出供 Agent 润色的极简脱敏材料包）
+         [--audience wechat|feishu|personal] [--reader general|handoff] [--project <项目ID/别名>]
+         [--format text|pack] [--pack-version 1|2] [--no-save] [--json]
+      生成离线日报/周报/月报（--format pack 输出极简脱敏材料包，禁止与 personal 合用）
+  context set <project> --phrase "<对外称呼短语>" [--from YYYY-MM-DD] [--json]
+      为项目登记本人核准的可对外称呼短语（仅按需使用，支持按生效日演进）
+  context disable <project> [--from YYYY-MM-DD] [--json]
+      从指定日期起停用项目的对外称呼短语（不影响更早历史）
+  context revoke <project> [--json]
+      隐私撤回：所有日期停用该项目的对外称呼短语，并标旧相关历史报告
+  context list [--project <project>] [--include-revoked] [--json]
+      查看已登记的项目对外称呼短语
+  projects [--json]
+      查看账本内项目列表及当前生效的对外称呼
   find "<关键词>" [--project <名>] [--limit 20] [--include-retracted] [--json]
       跨日回查历史决策、踩坑与进展（默认排除已撤回事实）
   export [--period month|week|day] [--day YYYY-MM-DD] [--out <file.md>]
@@ -179,6 +206,86 @@ function main() {
         `数据目录: ${r.dataRoot}\n默认账本: ${r.defaultBook}\n已有账本: ${r.books.join(', ') || '(尚未初始化)'}`
       );
       return;
+    }
+
+    if (cmd === 'projects') {
+      const res = listProjects({ bookId, day: flags.day ? String(flags.day) : formatLocalDay() });
+      printOutput(res, asJson, (r) => {
+        if (r.projects.length === 0) return '(暂无项目)';
+        return r.projects
+          .map(
+            (p) =>
+              `- ${p.id} | ${p.slug} (${p.name})${p.active_context_phrase ? ` → 对外称呼: ${p.active_context_phrase}` : ''}`
+          )
+          .join('\n');
+      });
+      return;
+    }
+
+    if (cmd === 'context') {
+      const sub = positionals[1];
+      if (sub === 'set') {
+        const project = positionals[2] || (flags.project ? String(flags.project) : '');
+        if (!project) throw new Error('请指定项目 ID、slug 或名称');
+        const phrase = flags.phrase ? String(flags.phrase) : positionals.slice(3).join(' ');
+        const res = setProjectContext({
+          bookId,
+          project,
+          phrase,
+          validFrom: flags.from ? String(flags.from) : formatLocalDay(),
+          sourceRevId: flags['source-rev'] ? String(flags['source-rev']) : null,
+        });
+        printOutput(
+          res,
+          asJson,
+          (r) =>
+            `已登记项目对外称呼: ${r.projectSlug} → "${r.phrase}" (生效日 ${r.validFrom})${
+              r.affectedReports.length > 0 ? `；已标旧 ${r.affectedReports.length} 份报告` : ''
+            }`
+        );
+        return;
+      }
+      if (sub === 'disable') {
+        const project = positionals[2] || (flags.project ? String(flags.project) : '');
+        if (!project) throw new Error('请指定项目 ID、slug 或名称');
+        const res = disableProjectContext({
+          bookId,
+          project,
+          validFrom: flags.from ? String(flags.from) : formatLocalDay(),
+        });
+        printOutput(res, asJson, (r) => `已从 ${r.validFrom} 起停用 ${r.projectSlug} 的对外称呼短语`);
+        return;
+      }
+      if (sub === 'revoke') {
+        const project = positionals[2] || (flags.project ? String(flags.project) : '');
+        if (!project) throw new Error('请指定项目 ID、slug 或名称');
+        const res = revokeProjectContext({ bookId, project });
+        printOutput(
+          res,
+          asJson,
+          (r) =>
+            `已全时段撤回 ${r.projectSlug} 的对外称呼短语（撤回 ${r.revokedCount} 版，标旧 ${r.affectedReports.length} 份报告）`
+        );
+        return;
+      }
+      if (sub === 'list' || !sub) {
+        const res = listProjectContexts({
+          bookId,
+          project: flags.project ? String(flags.project) : positionals[2] || null,
+          includeRevoked: Boolean(flags['include-revoked']),
+        });
+        printOutput(res, asJson, (r) => {
+          if (r.contexts.length === 0) return '(尚未登记对外称呼短语)';
+          return r.contexts
+            .map(
+              (c) =>
+                `- [${c.project_slug}] "${c.phrase || '(已停用)'}" (自 ${c.valid_from}${c.revoked_at ? ', 已撤回' : ''}) (${c.id})`
+            )
+            .join('\n');
+        });
+        return;
+      }
+      throw new Error(`未知 context 子命令: ${sub}。支持 set / disable / revoke / list。`);
     }
 
     if (cmd === 'init') {
@@ -209,7 +316,8 @@ function main() {
 
     if (cmd === 'today') {
       const day = flags.day ? String(flags.day) : formatLocalDay();
-      const res = getDayView({ bookId, day, runScan: !flags['no-scan'] });
+      const viewMode = flags.view ? String(flags.view) : 'local';
+      const res = getDayView({ bookId, day, view: viewMode, runScan: !flags['no-scan'] });
       printOutput(res, asJson, formatTodayHuman);
       return;
     }
@@ -220,6 +328,7 @@ function main() {
         bookId,
         day: flags.day ? String(flags.day) : formatLocalDay(),
         project: flags.project ? String(flags.project) : 'general',
+        workItemId: flags['work-id'] ? String(flags['work-id']) : null,
         workTitle: flags.work ? String(flags.work) : undefined,
         workStatus: flags.status ? String(flags.status) : 'active',
         stage: flags.stage ? String(flags.stage) : 'note',
@@ -229,7 +338,7 @@ function main() {
         personalNote: flags['personal-note'] ? String(flags['personal-note']) : null,
         visibility: flags.reportable ? 'reportable' : 'private',
       });
-      printOutput(res, asJson, (r) => `已记录 (${r.factId}) [${r.day}]`);
+      printOutput(res, asJson, (r) => `已记录 (${r.factId}, 事项 ${r.workItemId}) [${r.day}]`);
       return;
     }
 
@@ -240,6 +349,7 @@ function main() {
         bookId,
         obsId,
         summary: flags.summary ? String(flags.summary) : undefined,
+        workItemId: flags['work-id'] ? String(flags['work-id']) : null,
         workTitle: flags.work ? String(flags.work) : undefined,
         workStatus: flags.status ? String(flags.status) : undefined,
         stage: flags.stage ? String(flags.stage) : undefined,
@@ -248,7 +358,7 @@ function main() {
         personalNote: flags['personal-note'] ? String(flags['personal-note']) : undefined,
         visibility: flags.private ? 'private' : 'reportable',
       });
-      printOutput(res, asJson, (r) => `已确认入账 (${r.factId})`);
+      printOutput(res, asJson, (r) => `已确认入账 (${r.factId}, 事项 ${r.workItemId})`);
       return;
     }
 
@@ -292,7 +402,10 @@ function main() {
       const period = flags.period ? String(flags.period) : 'day';
       const anchorDay = flags.day ? String(flags.day) : formatLocalDay();
       const audience = flags.audience ? String(flags.audience) : 'wechat';
+      const reader = flags.reader ? String(flags.reader) : 'general';
+      const project = flags.project ? String(flags.project) : null;
       const format = flags.format ? String(flags.format) : 'text';
+      const packVersion = flags['pack-version'] ? Number(flags['pack-version']) : 1;
       const res = generateReport({
         bookId,
         period,
@@ -300,13 +413,23 @@ function main() {
         startDay: flags.from ? String(flags.from) : null,
         endDay: flags.to ? String(flags.to) : null,
         audience,
+        reader,
+        project,
         format,
+        packVersion,
         save: !flags['no-save'],
       });
       if (format === 'pack') {
         process.stdout.write(JSON.stringify(res.pack, null, 2) + '\n');
       } else {
-        printOutput(res, asJson, (r) => r.content);
+        printOutput(res, asJson, (r) => {
+          let out = r.content;
+          if (r.authorCheckItems?.length > 0) {
+            out += '\n\n[仅作者可见·以下条目因缺归属对象暂未放进外发稿]\n';
+            out += r.authorCheckItems.map((i) => `- (${i.factId}) ${i.prompt}`).join('\n');
+          }
+          return out;
+        });
       }
       return;
     }

@@ -394,3 +394,313 @@ test('regression: retracted facts hidden by default in findFacts, newer generati
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('privacy gate: prior baseline respects reportable visibility, personal+pack is rejected, and shareable view hides private/pending data', () => {
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+
+    // Private prior-week fact on work item "导入修复"
+    const privPrior = addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-18',
+      project: 'importer',
+      workTitle: '导入修复',
+      stage: 'blocked',
+      summary: 'SECRET_PRIOR_PRIVATE_STATE',
+      visibility: 'private',
+    });
+
+    // Reportable fact in current week on same work item
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-25',
+      project: 'importer',
+      workItemId: privPrior.workItemId,
+      stage: 'verified',
+      summary: '导入修复已完成线上验收',
+      visibility: 'reportable',
+    });
+
+    // 1. Weekly external report and pack must NOT leak private prior baseline stage ("阻塞/等待" / "blocked")
+    const weekFeishu = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'week',
+      anchorDay: '2026-12-25',
+      audience: 'feishu',
+      format: 'text',
+    });
+    assert.doesNotMatch(weekFeishu.content, /期初：阻塞/);
+    assert.doesNotMatch(weekFeishu.content, /SECRET_PRIOR_PRIVATE_STATE/);
+
+    const weekPack = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'week',
+      anchorDay: '2026-12-25',
+      audience: 'wechat',
+      format: 'pack',
+      packVersion: 2,
+    });
+    assert.equal(weekPack.pack.v, 2);
+    assert.equal(weekPack.pack.facts[0].priorStage, null);
+    assert.equal(JSON.stringify(weekPack.pack).includes('SECRET_PRIOR_PRIVATE_STATE'), false);
+
+    // 2. personal + pack MUST throw privacy guard error
+    assert.throws(
+      () =>
+        generateReport({
+          bookId: 'work',
+          dataRoot: root,
+          period: 'day',
+          anchorDay: '2026-12-25',
+          audience: 'personal',
+          format: 'pack',
+        }),
+      /personal.*pack|privacy guard/i
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reader context: project_context versioning/disable/revoke, ambiguous item isolation, reader general vs handoff, strict scoping, and work-id guard', async () => {
+  const {
+    disableProjectContext,
+    getDayView,
+    revokeProjectContext,
+    setProjectContext,
+  } = await import('../src/core/service.mjs');
+
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+
+    // Disable host adapters for clean local test
+    const cfgPath = path.join(root, 'books', 'work', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    // Create two projects + one vague activity under general + one long trailing negation qualifier
+    const f1 = addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-24',
+      project: 'gem-trade',
+      workTitle: '重启保局',
+      stage: 'verified',
+      summary: '服务重启后正在进行的对局可自动保留',
+      qualifier: '已完成线上验收，涵盖普通房间与断线重连场景，其余性能压测尚未覆盖',
+      visibility: 'reportable',
+    });
+
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'gem-trade',
+      workTitle: '公网安全',
+      stage: 'note',
+      summary: '公网安全第一阶段正在实施',
+      qualifier: '尚未进入验收阶段',
+      visibility: 'reportable',
+    });
+
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'crossborder-erp',
+      stage: 'decided',
+      summary: '已整理权限管控方案与开发任务单',
+      qualifier: '本次交付方案与任务单，系统暂不可直接操作',
+      visibility: 'reportable',
+    });
+
+    // Vague activity under general must be held back into authorCheckItems, NOT leaked to external report/pack
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'general',
+      stage: 'note',
+      summary: '后端联调测试',
+      visibility: 'reportable',
+    });
+
+    // Concrete self-contained note under general SHOULD still publish
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'general',
+      stage: 'explored',
+      summary: '视频阅读插件探讨减少模块依赖的方案',
+      qualifier: '仍在方案讨论阶段',
+      visibility: 'reportable',
+    });
+
+    // Cross-project --work-id binding MUST fail closed
+    assert.throws(
+      () =>
+        addNote({
+          bookId: 'work',
+          dataRoot: root,
+          day: '2026-12-26',
+          project: 'crossborder-erp',
+          workItemId: f1.workItemId,
+          summary: '错误跨项目绑定',
+          visibility: 'reportable',
+        }),
+      /belongs to project|cross-project/i
+    );
+
+    // Set project_context phrase effective 2026-12-24, then change on 2026-12-26
+    setProjectContext({
+      bookId: 'work',
+      dataRoot: root,
+      project: 'gem-trade',
+      phrase: '对局游戏《璀璨宝石》',
+      validFrom: '2026-12-24',
+    });
+    setProjectContext({
+      bookId: 'work',
+      dataRoot: root,
+      project: 'crossborder-erp',
+      phrase: '跨境电商管理系统',
+      validFrom: '2026-12-26',
+    });
+
+    // Day report (general vs handoff): ambiguous "后端联调测试" held in authorCheckItems
+    const dayGeneral = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'wechat',
+      reader: 'general',
+    });
+    assert.match(dayGeneral.content, /对局游戏《璀璨宝石》/);
+    assert.match(dayGeneral.content, /跨境电商管理系统/);
+    assert.match(dayGeneral.content, /视频阅读插件/);
+    assert.doesNotMatch(dayGeneral.content, /后端联调测试/);
+    assert.equal(dayGeneral.authorCheckItems.length, 1);
+    assert.equal(dayGeneral.authorCheckItems[0].summary, '后端联调测试');
+
+    const dayHandoff = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'feishu',
+      reader: 'handoff',
+    });
+    assert.match(dayHandoff.content, /工作交接/);
+    assert.match(dayHandoff.content, /\*\*开发准备\/已定结论｜跨境电商管理系统\*\*/);
+    assert.doesNotMatch(dayHandoff.content, /后端联调测试/);
+
+    // Single-project scoped report only includes crossborder-erp; unknown project fails closed
+    const scoped = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-26',
+      audience: 'wechat',
+      project: 'crossborder-erp',
+    });
+    assert.match(scoped.content, /跨境电商管理系统/);
+    assert.doesNotMatch(scoped.content, /璀璨宝石/);
+
+    assert.throws(
+      () =>
+        generateReport({
+          bookId: 'work',
+          dataRoot: root,
+          period: 'day',
+          anchorDay: '2026-12-26',
+          project: 'non-existent-project',
+        }),
+      /Project not found/i
+    );
+
+    // Pack v2 includes normalized projects + facts + full long trailing qualifier
+    const packV2 = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'week',
+      anchorDay: '2026-12-26',
+      audience: 'wechat',
+      reader: 'general',
+      format: 'pack',
+      packVersion: 2,
+    });
+    assert.equal(packV2.pack.v, 2);
+    assert.equal(packV2.pack.authorCheckCount, 1);
+    assert.ok(packV2.pack.projects.some((p) => p.subject === '对局游戏《璀璨宝石》'));
+    assert.ok(packV2.pack.facts.some((f) => /其余性能压测尚未覆盖$/.test(f.qualifier || '')));
+    assert.equal(JSON.stringify(packV2.pack).includes('后端联调测试'), false);
+
+    // Shareable today view hides private/pending items and ambiguous checks
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'gem-trade',
+      summary: 'TOP_SECRET_PRIVATE_NOTE',
+      visibility: 'private',
+    });
+    const shareable = getDayView({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      view: 'shareable',
+      runScan: false,
+    });
+    assert.equal(shareable.view, 'shareable');
+    assert.equal(JSON.stringify(shareable).includes('TOP_SECRET_PRIVATE_NOTE'), false);
+    assert.equal(JSON.stringify(shareable).includes('后端联调测试'), false);
+
+    // Disable context from 2026-12-26 -> 12-24 still has phrase, 12-26 stops using phrase
+    disableProjectContext({
+      bookId: 'work',
+      dataRoot: root,
+      project: 'gem-trade',
+      validFrom: '2026-12-26',
+    });
+    const pack24 = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-24',
+      audience: 'wechat',
+      format: 'pack',
+      packVersion: 2,
+    });
+    assert.ok(pack24.pack.projects.some((p) => p.subject === '对局游戏《璀璨宝石》'));
+
+    // Privacy revoke disables across ALL dates (including 12-24) and marks saved reports stale
+    const rev = revokeProjectContext({ bookId: 'work', dataRoot: root, project: 'gem-trade' });
+    assert.ok(rev.revokedCount >= 1);
+    assert.ok(rev.affectedReports.includes(dayGeneral.reportId));
+    const pack24AfterRevoke = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      anchorDay: '2026-12-24',
+      audience: 'wechat',
+      format: 'pack',
+      packVersion: 2,
+    });
+    assert.equal(
+      pack24AfterRevoke.pack.projects.some((p) => p.subject === '对局游戏《璀璨宝石》'),
+      false
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
