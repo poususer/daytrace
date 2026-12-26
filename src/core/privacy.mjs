@@ -24,17 +24,18 @@ const INLINE_REDACT_PATTERNS = [
 const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b/g;
 
 const PATH_START_RE =
-  /(?<![A-Za-z0-9_:/\\])(?:[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)/g;
+  /(?:file:\/\/\/?[^\s"'`<>|;,)）\]}]+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|(?<![\\\/A-Za-z0-9_])\\\\[^\s\\/"'`<>|]+[\\/]|(?<![A-Za-z0-9_:/\\])~[\\/]|(?<![A-Za-z0-9_:/\\])\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/g;
 
-const PATH_STOP_CHAR_RE = /[\r\n"'`<>|，。；：、（）【】]/;
+const PATH_STOP_CHAR_RE = /[\r\n"'`<>|。：、【】]/;
 const FILE_EXT_RE = /\.[A-Za-z0-9]{1,8}$/;
 const ASCII_PROSE_STOP_WORDS = new Set([
   'and', 'or', 'to', 'from', 'with', 'in', 'on', 'at', 'for', 'by', 'of',
   'is', 'are', 'was', 'were', 'has', 'have', 'had', 'the', 'a', 'an', 'under',
+  'done', 'ok', 'fixed', 'finished', 'completed', 'failed',
 ]);
 
 function looksLikePathStart(str) {
-  return /^(?:[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)/.test(
+  return /^(?:file:\/\/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/.test(
     str
   );
 }
@@ -58,6 +59,7 @@ export function stripLocalPaths(input) {
 
     let i = start + match[0].length;
     let openParens = 0;
+    let openFullParens = 0;
     let openBrackets = 0;
 
     while (i < input.length) {
@@ -77,6 +79,19 @@ export function stripLocalPaths(input) {
         }
         break;
       }
+      if (ch === '（') {
+        openFullParens++;
+        i++;
+        continue;
+      }
+      if (ch === '）') {
+        if (openFullParens > 0) {
+          openFullParens--;
+          i++;
+          continue;
+        }
+        break;
+      }
       if (ch === '[') {
         openBrackets++;
         i++;
@@ -91,10 +106,10 @@ export function stripLocalPaths(input) {
         break;
       }
 
-      if (ch === ',' || ch === ';') {
+      if (ch === ',' || ch === ';' || ch === '，' || ch === '；') {
         // Keep punctuation only if path continues with a separator shortly after
         const rest = input.slice(i + 1, i + 40);
-        if (/^[^\r\n"'`<>|，。；：、（）【】]*[\\/]/.test(rest)) {
+        if (/^[^\r\n"'`<>|。：、【】]*[\\/]/.test(rest)) {
           i++;
           continue;
         }
@@ -112,7 +127,7 @@ export function stripLocalPaths(input) {
         const nextTok = input.slice(j, k);
         if (!nextTok || looksLikePathStart(nextTok)) break;
 
-        const cleanNext = nextTok.replace(/[),;]+$/, '');
+        const cleanNext = nextTok.replace(/[)）,;，；]+$/, '');
         const hasSepInNext = /[\\/]/.test(nextTok);
         const currentSlice = input.slice(start, i);
         const alreadyHasExt = FILE_EXT_RE.test(currentSlice);
@@ -122,14 +137,11 @@ export function stripLocalPaths(input) {
           continue;
         }
         if (!alreadyHasExt) {
-          // Allow parenthesized suffix (e.g. "(x86)", "(copy)"), extension token ("report.pdf"),
-          // or multi-word ASCII folder/file name (e.g. "Client Secrets") as long as not a prose connector
           if (
-            /^\([^)]+\)$/.test(cleanNext) ||
+            /^(?:\([^)]+\)|（[^）]+）)$/.test(cleanNext) ||
             FILE_EXT_RE.test(cleanNext) ||
             (/^[A-Za-z0-9._-]+$/.test(cleanNext) && !ASCII_PROSE_STOP_WORDS.has(cleanNext.toLowerCase()))
           ) {
-            // Also check if another separator appears after this token (e.g. "Program Files (x86)\Vendor")
             i = j;
             continue;
           }
@@ -140,8 +152,8 @@ export function stripLocalPaths(input) {
       i++;
     }
 
-    // Trim trailing unmatched sentence punctuation like "." or ":" if not part of path
-    while (i > start + match[0].length && /[,;:]/.test(input[i - 1])) {
+    // Trim trailing unmatched sentence punctuation if not part of path
+    while (i > start + match[0].length && /[,;，；:]/.test(input[i - 1])) {
       i--;
     }
 

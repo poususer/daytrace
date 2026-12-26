@@ -39,8 +39,8 @@ test('privacy filters excluded paths, secrets, PII, and prompt injections', () =
   // Regression: paths with spaces, parentheses, UNC, forward-slash drives, ~/ and Unix system roots must be fully stripped,
   // while URLs (https://...) and outer parentheses remain intact.
   const edgePaths = sanitizeText(
-    '检查 C:\\Users\\John Smith\\secret\\billing.ts 与 C:\\Program Files (x86)\\Vendor\\secret.txt 和 C:\\Users\\Alice\\project (copy)\\secret.ts 以及 C:\\Users\\John Smith\\Client Secrets 下 和 D:\\data\\客户 机密\\a.xlsx 以及 \\\\fileserver\\dept share\\q4.xlsx 和 ~/private/key.pem /root/.ssh/id /mnt/c/work/a.js /opt/svc/run.sh /var/log/a.log /srv/app/db (详见 C:\\foo\\bar.ts) PR https://github.com/org/repo/pull/1 完成',
-    { stripPaths: true }
+    '检查 C:\\Users\\John Smith\\secret\\billing.ts 与 C:\\Program Files (x86)\\Vendor\\secret.txt 和 C:\\Users\\Alice\\project (copy)\\secret.ts 以及 C:\\Users\\Alice\\报告（终稿）\\secret.ts 与 C:\\Users\\Alice\\a，b\\secret.ts 以及 path:C:\\Users\\Alice\\a.ts 和 file:///C:/Users/Alice/secret/a.ts 以及 C:\\Users\\John Smith\\Client Secrets 下 和 D:\\data\\客户 机密\\a.xlsx 以及 \\\\fileserver\\dept share\\q4.xlsx 和 ~/private/key.pem /root/.ssh/id /mnt/c/work/a.js /opt/svc/run.sh /var/log/a.log /srv/app/db /tmp/run.sock /data/prod/x.sql /workspace/app/index.js (详见 C:\\foo\\bar.ts) PR https://github.com/org/repo/pull/1 完成',
+    { stripPaths: true, maxLength: 0 }
   );
   for (const forbidden of [
     'John Smith',
@@ -49,6 +49,9 @@ test('privacy filters excluded paths, secrets, PII, and prompt injections', () =
     '(x86)',
     'Vendor',
     'project (copy)',
+    '终稿',
+    'a，b',
+    'file:///',
     'Client Secrets',
     '客户 机密',
     'fileserver',
@@ -59,7 +62,11 @@ test('privacy filters excluded paths, secrets, PII, and prompt injections', () =
     '/opt/svc/',
     '/var/log/',
     '/srv/app/',
+    '/tmp/',
+    '/data/',
+    '/workspace/',
     'bar.ts',
+    'Alice',
   ]) {
     assert.equal(edgePaths.text.includes(forbidden), false, `leaked: ${forbidden} in ${edgePaths.text}`);
   }
