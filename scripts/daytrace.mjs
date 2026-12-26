@@ -1,0 +1,358 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import {
+  addNote,
+  confirmCandidate,
+  correctExistingFact,
+  exportMarkdown,
+  generateReport,
+  getDayView,
+  ignoreCandidate,
+  initBook,
+  listBooks,
+  scanRange,
+  searchLedger,
+} from '../src/core/service.mjs';
+import { formatLocalDay } from '../src/core/time.mjs';
+
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith('--')) {
+      positionals.push(token);
+      continue;
+    }
+    const eq = token.indexOf('=');
+    let key;
+    let val;
+    if (eq > 0) {
+      key = token.slice(2, eq);
+      val = token.slice(eq + 1);
+    } else {
+      key = token.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        val = next;
+        i++;
+      } else {
+        val = true;
+      }
+    }
+    if (flags[key] === undefined) {
+      flags[key] = val;
+    } else if (Array.isArray(flags[key])) {
+      flags[key].push(val);
+    } else {
+      flags[key] = [flags[key], val];
+    }
+  }
+  return { positionals, flags };
+}
+
+function asList(val) {
+  if (!val || val === true) return [];
+  const arr = Array.isArray(val) ? val : [val];
+  return arr.flatMap((v) => String(v).split(',')).map((s) => s.trim()).filter(Boolean);
+}
+
+function readStdinIfNeeded(val) {
+  if (val && val !== '-') return String(val);
+  if (!process.stdin.isTTY) {
+    return fs.readFileSync(0, 'utf8').trim();
+  }
+  return '';
+}
+
+function printOutput(data, asJson, humanFormatter) {
+  if (asJson) {
+    process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+  } else {
+    process.stdout.write(humanFormatter(data) + '\n');
+  }
+}
+
+function formatTodayHuman(view) {
+  const lines = [`=== daytrace (${view.bookId}) · ${view.day} ===`];
+  if (view.scan?.sources?.length) {
+    const srcText = view.scan.sources
+      .map((s) => `${s.label}:${s.status}${s.gapCode ? `(${s.gapCode})` : ''}[+${s.inserted}/${s.fetched}]`)
+      .join(' | ');
+    lines.push(`数据源: ${srcText}`);
+  }
+
+  lines.push('');
+  lines.push(`【已确认事实 (${view.confirmedFacts.length})】`);
+  if (view.confirmedFacts.length === 0) {
+    lines.push('  (暂无)');
+  } else {
+    for (const f of view.confirmedFacts) {
+      const qual = f.qualifier ? `（${f.qualifier}）` : '';
+      const next = f.nextStep ? ` → ${f.nextStep}` : '';
+      lines.push(`  - [${f.project} | ${f.stage} | ${f.visibility}] ${f.summary}${qual}${next}  (${f.factId})`);
+    }
+  }
+
+  lines.push('');
+  lines.push(`【待核候选 (${view.pendingCount})】`);
+  const projects = Object.keys(view.candidatesByProject);
+  if (projects.length === 0) {
+    lines.push('  (暂无)');
+  } else {
+    for (const p of projects) {
+      lines.push(`  [${p}]`);
+      for (const c of view.candidatesByProject[p]) {
+        lines.push(`    - (${c.id}) [${c.adapter}/${c.kind}] ${c.label}${c.detail ? ` — ${c.detail}` : ''}`);
+      }
+    }
+  }
+
+  if (view.waitingItems.length > 0) {
+    lines.push('');
+    lines.push(`【持续等待中 (${view.waitingItems.length})】`);
+    for (const w of view.waitingItems) {
+      lines.push(`  - [${w.project}] ${w.title} (${w.workId})`);
+    }
+  }
+
+  if (view.staleReports.length > 0) {
+    lines.push('');
+    lines.push(`【需留意：有 ${view.staleReports.length} 份历史报告受新事实/更正影响】`);
+  }
+
+  return lines.join('\n');
+}
+
+function showHelp() {
+  return `daytrace - 本地优先的多 Agent 个人工作账本与日报/周报工具
+
+用法:
+  node scripts/daytrace.mjs <命令> [参数]
+
+命令:
+  init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>]
+      初始化工作账本（支持 work / personal 等多账本隔离）
+  today [--book work] [--day YYYY-MM-DD] [--no-scan] [--json]
+      增量扫描今日（或指定日）线索并列出待核候选、已确认事实与等待事项
+  scan [--book work] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD] [--json]
+      仅执行多源增量扫描入库
+  note "<内容>" [--project <名>] [--day YYYY-MM-DD] [--stage note|explored|decided|blocked|verified]
+       [--qualifier "<限定条件>"] [--next "<下一步>"] [--reportable] [--work "<事项标题>"] [--json]
+      一句话随手记（线下会议、失败探索、口头对齐；默认仅个人可见，加 --reportable 才进入对外汇报）
+  confirm <obs_id> [--summary "<改写>"] [--stage committed|explored|verified|blocked|decided|rolled_back]
+          [--qualifier "<限定条件>"] [--next "<下一步>"] [--private] [--work "<事项标题>"] [--json]
+      将一条扫描候选确认为正式工作事实
+  ignore <obs_id> [--tombstone] [--json]
+      忽略候选（加 --tombstone 彻底删除并防止重扫复活）
+  correct <fact_id> [--summary "<新陈述>"] [--stage <阶段>] [--qualifier "<新限定>"] [--retract] [--json]
+      更正或撤回已确认事实，并自动标记受影响的历史报告
+  report [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
+         [--audience wechat|feishu|personal] [--format text|pack] [--no-save] [--json]
+      生成离线日报/周报/月报（--format pack 输出供 Agent 润色的极简脱敏材料包）
+  find "<关键词>" [--project <名>] [--limit 20] [--json]
+      跨日回查历史决策、踩坑与进展
+  export [--period month|week|day] [--day YYYY-MM-DD] [--out <file.md>]
+      单向导出个人账本为整洁 Markdown
+  books [--json]
+      查看本机所有工作账本与存储位置`;
+}
+
+function main() {
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  const cmd = positionals[0] || 'help';
+  const asJson = Boolean(flags.json);
+  const bookId = flags.book ? String(flags.book) : undefined;
+
+  try {
+    if (cmd === 'help' || flags.help) {
+      process.stdout.write(showHelp() + '\n');
+      return;
+    }
+
+    if (cmd === 'books') {
+      const res = listBooks();
+      printOutput(res, asJson, (r) =>
+        `数据目录: ${r.dataRoot}\n默认账本: ${r.defaultBook}\n已有账本: ${r.books.join(', ') || '(尚未初始化)'}`
+      );
+      return;
+    }
+
+    if (cmd === 'init') {
+      const res = initBook({
+        bookId: bookId || 'work',
+        repos: asList(flags.repo),
+        excludePaths: asList(flags.exclude),
+        authors: asList(flags.author),
+        setDefault: flags['no-default'] ? false : true,
+      });
+      printOutput(res, asJson, (r) => `已初始化账本 "${r.bookId}"\n存储路径: ${r.bookDir}`);
+      return;
+    }
+
+    if (cmd === 'scan') {
+      const startDay = flags.from ? String(flags.from) : flags.day ? String(flags.day) : formatLocalDay();
+      const endDay = flags.to ? String(flags.to) : startDay;
+      const res = scanRange({ bookId, startDay, endDay });
+      printOutput(res, asJson, (r) => {
+        const lines = [`扫描完成 (${r.bookId}: ${r.range.startDay} ~ ${r.range.endDay})`];
+        for (const s of r.sources) {
+          lines.push(`  - ${s.label}: ${s.status}${s.gapCode ? ` (${s.gapCode})` : ''} | 新增 ${s.inserted} / 重复 ${s.skippedDuplicate}`);
+        }
+        return lines.join('\n');
+      });
+      return;
+    }
+
+    if (cmd === 'today') {
+      const day = flags.day ? String(flags.day) : formatLocalDay();
+      const res = getDayView({ bookId, day, runScan: !flags['no-scan'] });
+      printOutput(res, asJson, formatTodayHuman);
+      return;
+    }
+
+    if (cmd === 'note') {
+      const text = readStdinIfNeeded(positionals.slice(1).join(' ') || flags.summary);
+      const res = addNote({
+        bookId,
+        day: flags.day ? String(flags.day) : formatLocalDay(),
+        project: flags.project ? String(flags.project) : 'general',
+        workTitle: flags.work ? String(flags.work) : undefined,
+        workStatus: flags.status ? String(flags.status) : 'active',
+        stage: flags.stage ? String(flags.stage) : 'note',
+        summary: text,
+        qualifier: flags.qualifier ? String(flags.qualifier) : null,
+        nextStep: flags.next ? String(flags.next) : null,
+        personalNote: flags['personal-note'] ? String(flags['personal-note']) : null,
+        visibility: flags.reportable ? 'reportable' : 'private',
+      });
+      printOutput(res, asJson, (r) => `已记录 (${r.factId}) [${r.day}]`);
+      return;
+    }
+
+    if (cmd === 'confirm') {
+      const obsId = positionals[1];
+      if (!obsId) throw new Error('请提供候选 ID，例如: confirm obs_xxxx');
+      const res = confirmCandidate({
+        bookId,
+        obsId,
+        summary: flags.summary ? String(flags.summary) : undefined,
+        workTitle: flags.work ? String(flags.work) : undefined,
+        workStatus: flags.status ? String(flags.status) : undefined,
+        stage: flags.stage ? String(flags.stage) : undefined,
+        qualifier: flags.qualifier ? String(flags.qualifier) : undefined,
+        nextStep: flags.next ? String(flags.next) : undefined,
+        personalNote: flags['personal-note'] ? String(flags['personal-note']) : undefined,
+        visibility: flags.private ? 'private' : 'reportable',
+      });
+      printOutput(res, asJson, (r) => `已确认入账 (${r.factId})`);
+      return;
+    }
+
+    if (cmd === 'ignore') {
+      const obsId = positionals[1];
+      if (!obsId) throw new Error('请提供候选 ID，例如: ignore obs_xxxx');
+      const res = ignoreCandidate({ bookId, obsId, tombstone: Boolean(flags.tombstone) });
+      printOutput(res, asJson, (r) =>
+        r.tombstone ? `已彻底删除并禁止重扫复活 (${r.obsId})` : `已忽略候选 (${r.obsId})`
+      );
+      return;
+    }
+
+    if (cmd === 'correct') {
+      const factId = positionals[1];
+      if (!factId) throw new Error('请提供事实 ID，例如: correct fct_xxxx');
+      const res = correctExistingFact({
+        bookId,
+        factId,
+        summary: flags.summary ? String(flags.summary) : undefined,
+        stage: flags.stage ? String(flags.stage) : undefined,
+        qualifier: flags.qualifier !== undefined ? String(flags.qualifier) : undefined,
+        nextStep: flags.next !== undefined ? String(flags.next) : undefined,
+        personalNote: flags['personal-note'] !== undefined ? String(flags['personal-note']) : undefined,
+        visibility: flags.visibility ? String(flags.visibility) : undefined,
+        workStatus: flags.status ? String(flags.status) : undefined,
+        retract: Boolean(flags.retract),
+      });
+      printOutput(
+        res,
+        asJson,
+        (r) =>
+          `已更正 ${r.factId} → v${r.revNo} (${r.newRevId})${
+            r.affectedReports.length > 0 ? `；已标记 ${r.affectedReports.length} 份旧报告过期` : ''
+          }`
+      );
+      return;
+    }
+
+    if (cmd === 'report') {
+      const period = flags.period ? String(flags.period) : 'day';
+      const anchorDay = flags.day ? String(flags.day) : formatLocalDay();
+      const audience = flags.audience ? String(flags.audience) : 'wechat';
+      const format = flags.format ? String(flags.format) : 'text';
+      const res = generateReport({
+        bookId,
+        period,
+        anchorDay,
+        startDay: flags.from ? String(flags.from) : null,
+        endDay: flags.to ? String(flags.to) : null,
+        audience,
+        format,
+        save: !flags['no-save'],
+      });
+      if (format === 'pack') {
+        process.stdout.write(JSON.stringify(res.pack, null, 2) + '\n');
+      } else {
+        printOutput(res, asJson, (r) => r.content);
+      }
+      return;
+    }
+
+    if (cmd === 'find') {
+      const query = positionals.slice(1).join(' ').trim();
+      if (!query) throw new Error('请提供查询关键词');
+      const res = searchLedger({
+        bookId,
+        query,
+        project: flags.project ? String(flags.project) : null,
+        limit: flags.limit ? Number(flags.limit) : 20,
+      });
+      printOutput(res, asJson, (r) => {
+        if (r.count === 0) return `未找到与 "${r.query}" 相关的记录。`;
+        return r.results
+          .map(
+            (x) =>
+              `- [${x.effective_day} | ${x.project_name} | ${x.stage}] ${x.summary}${
+                x.qualifier ? `（${x.qualifier}）` : ''
+              } (${x.fact_id})`
+          )
+          .join('\n');
+      });
+      return;
+    }
+
+    if (cmd === 'export') {
+      const res = exportMarkdown({
+        bookId,
+        period: flags.period ? String(flags.period) : 'month',
+        anchorDay: flags.day ? String(flags.day) : formatLocalDay(),
+        startDay: flags.from ? String(flags.from) : null,
+        endDay: flags.to ? String(flags.to) : null,
+      });
+      if (flags.out) {
+        fs.writeFileSync(String(flags.out), res.content + '\n', 'utf8');
+        process.stdout.write(`已导出 Markdown 至 ${flags.out}\n`);
+      } else {
+        process.stdout.write(res.content + '\n');
+      }
+      return;
+    }
+
+    throw new Error(`未知命令: ${cmd}。运行 help 查看用法。`);
+  } catch (err) {
+    process.stderr.write(`daytrace error: ${err.message}\n`);
+    process.exitCode = 1;
+  }
+}
+
+main();
