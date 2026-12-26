@@ -180,6 +180,12 @@ test('CLI supports mark-sent / --list / --undo, report --mark-sent, and rejects 
     const undone = JSON.parse(runCli(['mark-sent', '--undo', '--json'], env));
     assert.equal(undone.undone, true);
 
+    // Exercise report --mark-sent end-to-end
+    runCli(['note', '完成零配置水位线联调', '--project', 'daytrace', '--stage', 'verified', '--reportable'], env);
+    const repSent = JSON.parse(runCli(['report', '--period', 'day', '--audience', 'wechat', '--mark-sent', '--json'], env));
+    assert.ok(repSent.checkpointId);
+    assert.equal(JSON.parse(runCli(['mark-sent', '--list', '--json'], env)).checkpoints.length, 1);
+
     // Bare --pack-version without value must fail closed
     assert.throws(() =>
       runCli(['report', '--period', 'day', '--audience', 'wechat', '--format', 'pack', '--pack-version'], env)

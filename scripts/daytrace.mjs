@@ -395,6 +395,7 @@ function main() {
       const res = confirmCandidate({
         bookId,
         obsId,
+        effectiveDay: flags.day ? String(flags.day) : undefined,
         summary: flags.summary ? String(flags.summary) : undefined,
         workItemId: flags['work-id'] ? String(flags['work-id']) : null,
         workTitle: flags.work ? String(flags.work) : undefined,
@@ -447,7 +448,7 @@ function main() {
 
     if (cmd === 'report') {
       const period = flags.period ? String(flags.period) : 'day';
-      const anchorDay = flags.day ? String(flags.day) : formatLocalDay();
+      const anchorDay = flags.day ? String(flags.day) : null;
       const audience = flags.audience ? String(flags.audience) : 'wechat';
       const reader = flags.reader ? String(flags.reader) : 'general';
       const project = flags.project ? String(flags.project) : null;

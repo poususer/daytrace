@@ -259,13 +259,13 @@ export function getDayView({
   const explicitDay = day ? String(day) : null;
   const resolvedDay = explicitDay || formatLocalDay(nowMs);
 
-  // Peek latest daily checkpoint before scanning when in zero-config rolling mode (no explicit --day)
+  // Peek latest valid daily checkpoint (<= nowMs) before scanning when in zero-config rolling mode
   let latestCheckpoint = null;
   if (!explicitDay) {
     const probeLedger = new Ledger(resolvedBook, dataRoot);
     try {
-      const chk = probeLedger.getLatestCheckpoint('daily');
-      if (chk && chk.cutoff_ms <= nowMs && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
+      const chk = probeLedger.getLatestCheckpoint('daily', nowMs);
+      if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
         latestCheckpoint = chk;
       }
     } finally {
@@ -356,8 +356,8 @@ export function getDayView({
         label: `指定日期 ${explicitDay}`,
       };
     } else if (latestCheckpoint) {
-      const afterMs = latestCheckpoint.cutoff_ms + 1;
-      pending = ledger.listObservationsByTimeRange(afterMs, nowMs + 1, { status: 'pending' });
+      // Consistent half-open window [cutoff_ms, nowMs + 1) across scanRange, pending query, and window metadata
+      pending = ledger.listObservationsByTimeRange(latestCheckpoint.cutoff_ms, nowMs + 1, { status: 'pending' });
       factStartDay = formatLocalDay(latestCheckpoint.cutoff_ms);
       factEndDay = resolvedDay;
       windowInfo = {
@@ -380,8 +380,14 @@ export function getDayView({
 
       if (sleepGap) {
         pending = recentObs.filter((o) => o.status === 'pending' && o.event_at >= sleepGap.gapEndMs);
+        // Find the continuous previous session before the sleep gap (do NOT hard-cut at 00:00!)
+        const earlierTimestamps = activityTimestamps.filter((t) => t <= sleepGap.gapStartMs);
+        const earlierGap = detectSleepGapBoundary(earlierTimestamps, sleepGap.gapStartMs);
+        const prevSessionStartMs = earlierGap
+          ? earlierGap.gapEndMs
+          : Math.max(lookbackStartMs, sleepGap.gapStartMs - 12 * 3600 * 1000);
         previousSessionPending = recentObs.filter(
-          (o) => o.status === 'pending' && o.event_at < sleepGap.gapEndMs && o.event_at >= todayRange.startMs
+          (o) => o.status === 'pending' && o.event_at >= prevSessionStartMs && o.event_at < sleepGap.gapEndMs
         );
         factStartDay = formatLocalDay(Math.min(sleepGap.gapEndMs, todayRange.startMs));
         factEndDay = resolvedDay;
@@ -392,6 +398,7 @@ export function getDayView({
           startIso: new Date(sleepGap.gapEndMs).toISOString(),
           endIso: new Date(nowMs).toISOString(),
           gapStartIso: new Date(sleepGap.gapStartMs).toISOString(),
+          previousSessionStartIso: new Date(prevSessionStartMs).toISOString(),
           gapHours: sleepGap.gapHours,
           tier: sleepGap.tier,
           label: `自动识别本轮开工（已隔开 ${sleepGap.gapHours} 小时静默空白）`,
@@ -415,7 +422,7 @@ export function getDayView({
       includeRetracted: false,
     });
     if (latestCheckpoint && !explicitDay) {
-      facts = facts.filter((f) => f.recorded_at > latestCheckpoint.cutoff_ms || f.effective_day === resolvedDay);
+      facts = facts.filter((f) => f.recorded_at >= latestCheckpoint.cutoff_ms);
     }
 
     const waitingWork = ledger.listWorkItems({ status: 'waiting' });
@@ -538,6 +545,7 @@ export function confirmCandidate({
   bookId,
   dataRoot = getDataRoot(),
   obsId,
+  effectiveDay = undefined,
   summary,
   workItemId = null,
   workTitle,
@@ -554,6 +562,7 @@ export function confirmCandidate({
     return {
       bookId: resolvedBook,
       ...ledger.confirmObservation(obsId, {
+        effectiveDay,
         summary,
         workItemId: workItemId || undefined,
         workTitle,
@@ -618,7 +627,7 @@ export function generateReport({
   bookId,
   dataRoot = getDataRoot(),
   period = 'day',
-  anchorDay = formatLocalDay(),
+  anchorDay = null,
   startDay = null,
   endDay = null,
   audience = 'wechat',
@@ -647,23 +656,33 @@ export function generateReport({
     throw new Error('--mark-sent is only valid for external daily reports (period=day, audience=wechat|feishu).');
   }
 
+  const todayDay = formatLocalDay(nowMs);
+  const hasExplicitRange = Boolean(startDay || endDay);
+  const hasExplicitDay = Boolean(anchorDay);
+  if (markSent && (hasExplicitRange || (hasExplicitDay && anchorDay !== todayDay))) {
+    throw new Error(
+      `Cannot use --mark-sent with a historical or custom range (${startDay || anchorDay}). Run "mark-sent --at <ISO>" explicitly if backfilling.`
+    );
+  }
+
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
+  const resolvedAnchor = anchorDay || todayDay;
 
   let rangeStart = startDay;
   let rangeEnd = endDay;
   if (!rangeStart || !rangeEnd) {
     if (period === 'week') {
-      const r = weekRangeDays(anchorDay, cfg.weekStart ?? 1);
+      const r = weekRangeDays(resolvedAnchor, cfg.weekStart ?? 1);
       rangeStart = r.startDay;
       rangeEnd = r.endDay;
     } else if (period === 'month') {
-      const r = monthRangeDays(anchorDay);
+      const r = monthRangeDays(resolvedAnchor);
       rangeStart = r.startDay;
       rangeEnd = r.endDay;
     } else {
-      rangeStart = anchorDay;
-      rangeEnd = anchorDay;
+      rangeStart = resolvedAnchor;
+      rangeEnd = resolvedAnchor;
     }
   }
 
@@ -675,11 +694,31 @@ export function generateReport({
     }
 
     const onlyReportable = safeAudience !== 'personal';
-    const facts = ledger.queryFactsByRange(rangeStart, rangeEnd, {
+
+    // When generating a default daily external report (no explicit --day/--from/--to),
+    // align with the active daily checkpoint watermark so post-checkpoint overtime from yesterday is included.
+    let activeCheckpoint = null;
+    let queryStartDay = rangeStart;
+    if (period === 'day' && !hasExplicitDay && !hasExplicitRange && safeAudience !== 'personal') {
+      const chk = ledger.getLatestCheckpoint('daily', nowMs);
+      if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
+        activeCheckpoint = chk;
+        const chkDay = formatLocalDay(chk.cutoff_ms);
+        if (chkDay < queryStartDay) {
+          queryStartDay = chkDay;
+        }
+      }
+    }
+
+    let facts = ledger.queryFactsByRange(queryStartDay, rangeEnd, {
       onlyReportable,
       includeRetracted: false,
       projectId: scopedProject ? scopedProject.id : null,
     });
+
+    if (activeCheckpoint) {
+      facts = facts.filter((f) => f.recorded_at >= activeCheckpoint.cutoff_ms);
+    }
 
     const plan = prepareReportPlan({
       period,
@@ -781,6 +820,9 @@ export function markDailySent({
   const cutoffMs = at !== null && at !== undefined ? normalizeTimestampMs(at) : nowMs;
   if (!cutoffMs) {
     throw new Error(`Invalid timestamp for --at: "${at}"`);
+  }
+  if (cutoffMs > nowMs) {
+    throw new Error(`Cannot record a daily checkpoint in the future (${new Date(cutoffMs).toISOString()}).`);
   }
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {

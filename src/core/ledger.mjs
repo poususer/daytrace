@@ -650,7 +650,19 @@ export class Ledger {
     return this.db.prepare(`SELECT * FROM checkpoints WHERE id = ?`).get(id);
   }
 
-  getLatestCheckpoint(scope = 'daily') {
+  getLatestCheckpoint(scope = 'daily', maxCutoffMs = null) {
+    if (typeof maxCutoffMs === 'number' && Number.isFinite(maxCutoffMs)) {
+      return (
+        this.db
+          .prepare(
+            `SELECT * FROM checkpoints
+             WHERE scope = ? AND cutoff_ms <= ?
+             ORDER BY cutoff_ms DESC, created_at DESC, rowid DESC
+             LIMIT 1`
+          )
+          .get(scope, Math.round(maxCutoffMs)) || null
+      );
+    }
     return (
       this.db
         .prepare(
@@ -665,7 +677,15 @@ export class Ledger {
 
   undoLatestCheckpoint(scope = 'daily') {
     return this.transaction(() => {
-      const latest = this.getLatestCheckpoint(scope);
+      const latest =
+        this.db
+          .prepare(
+            `SELECT * FROM checkpoints
+             WHERE scope = ?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1`
+          )
+          .get(scope) || null;
       if (!latest) return null;
       this.db.prepare(`DELETE FROM checkpoints WHERE id = ?`).run(latest.id);
       return latest;

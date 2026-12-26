@@ -1050,3 +1050,117 @@ test('zero-config workday window: sleep-gap separates overnight tail, ignores mi
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('window review regressions: exact cutoff boundary, future checkpoint guard, daytime 6.5h gap safe, full pre-sleep tail preserved, report aligns with checkpoint, historical --mark-sent rejected, and LIFO undo', async () => {
+  const { detectSleepGapBoundary, parseLocalDay } = await import('../src/core/time.mjs');
+  const { getDayView, markDailySent, undoDailySent } = await import('../src/core/service.mjs');
+
+  const ts = (dayStr, h, m) => {
+    const d = parseLocalDay(dayStr);
+    d.setHours(h, m, 0, 0);
+    return d.getTime();
+  };
+
+  // 1. Daytime 6.5h idle gap (10:00 -> 16:30) without overnight sleep must NOT split morning work
+  const daytimeGap = detectSleepGapBoundary(
+    [ts('2026-12-26', 9, 0), ts('2026-12-26', 10, 0), ts('2026-12-26', 16, 30), ts('2026-12-26', 18, 0)],
+    ts('2026-12-26', 18, 30)
+  );
+  assert.equal(daytimeGap, null);
+
+  const root = makeTempRoot();
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const cfgPath = path.join(root, 'books', 'work', 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    for (const k of Object.keys(cfg.adapters)) cfg.adapters[k].enabled = false;
+    cfg.git.enabled = false;
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    const nowMs = ts('2026-12-26', 15, 0);
+
+    // 2. Cross-midnight previous session (yesterday 22:00 & 23:30 + today 00:30 & 01:06 -> sleep -> 09:49)
+    //    must keep ALL 4 pre-sleep items in previousSessionCandidates without 00:00 hard cut!
+    const ledger = new Ledger('work', root);
+    ledger.ingestBatch({
+      sourceId: 'git-local',
+      adapter: 'git',
+      label: 'Git',
+      observations: [
+        { objectKey: 'p1', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-25', 22, 0), eventDay: '2026-12-25', projectName: 'gem-trade', label: '昨晚22点提交' },
+        { objectKey: 'p2', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-25', 23, 30), eventDay: '2026-12-25', projectName: 'gem-trade', label: '昨晚23点半提交' },
+        { objectKey: 'p3', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 0, 30), eventDay: '2026-12-26', projectName: 'gem-trade', label: '凌晨0点半提交' },
+        { objectKey: 'p4', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 1, 6), eventDay: '2026-12-26', projectName: 'gem-trade', label: '凌晨1点06提交' },
+        { objectKey: 't1', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 9, 49), eventDay: '2026-12-26', projectName: 'daytrace', label: '今早开工提交' },
+        { objectKey: 't2', generation: 'v1', kind: 'git.commit', eventAt: ts('2026-12-26', 12, 0), eventDay: '2026-12-26', projectName: 'daytrace', label: '正午12点整提交' },
+      ],
+      status: 'ok',
+    });
+    ledger.close();
+
+    const sleepView = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.equal(sleepView.window.mode, 'sleep_gap');
+    assert.equal(sleepView.pendingCount, 2);
+    assert.equal(sleepView.previousSessionCount, 4);
+    assert.equal(sleepView.previousSessionCandidates['gem-trade'].length, 4);
+
+    // 3. Future checkpoint rejected; and DB-level future row still falls back to valid <= nowMs checkpoint
+    assert.throws(
+      () => markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-27', 12, 0), nowMs }),
+      /future/i
+    );
+
+    // Exact boundary: checkpoint at 12:00:00.000 must include event at exactly 12:00:00.000
+    const chk12 = markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-26', 12, 0), nowMs });
+    const exactView = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.equal(exactView.window.mode, 'since_checkpoint');
+    assert.equal(exactView.pendingCount, 1);
+    assert.equal(exactView.candidatesByProject.daytrace[0].label, '正午12点整提交');
+
+    // Undo LIFO order: add an earlier-cutoff checkpoint after chk12, undo must remove the newer-created one
+    const chk09 = markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-26', 9, 0), nowMs });
+    const undoRes = undoDailySent({ bookId: 'work', dataRoot: root });
+    assert.equal(undoRes.removed.checkpointId, chk09.checkpointId);
+    // Remaining checkpoint is still chk12
+    const afterUndo = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    assert.equal(afterUndo.window.checkpointId, chk12.checkpointId);
+    undoDailySent({ bookId: 'work', dataRoot: root });
+
+    // 4. Default daily report aligns with active checkpoint (includes yesterday post-checkpoint confirmed fact)
+    markDailySent({ bookId: 'work', dataRoot: root, at: ts('2026-12-25', 19, 0), nowMs });
+    const vSince = getDayView({ bookId: 'work', dataRoot: root, runScan: false, nowMs });
+    const obsYest = vSince.candidatesByProject['gem-trade'].find((o) => o.label === '昨晚22点提交');
+    const obsToday = vSince.candidatesByProject.daytrace.find((o) => o.label === '今早开工提交');
+    assert.ok(obsYest && obsToday);
+    confirmCandidate({ bookId: 'work', dataRoot: root, obsId: obsYest.id });
+    confirmCandidate({ bookId: 'work', dataRoot: root, obsId: obsToday.id });
+
+    const rollingRep = generateReport({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'day',
+      audience: 'wechat',
+      nowMs,
+    });
+    assert.equal(rollingRep.factCount, 2);
+    assert.match(rollingRep.content, /昨晚22点提交/);
+    assert.match(rollingRep.content, /今早开工提交/);
+
+    // 5. Historical --day combined with --mark-sent must fail closed
+    assert.throws(
+      () =>
+        generateReport({
+          bookId: 'work',
+          dataRoot: root,
+          period: 'day',
+          anchorDay: '2026-12-25',
+          audience: 'wechat',
+          markSent: true,
+          nowMs,
+        }),
+      /historical or custom range/i
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

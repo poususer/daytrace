@@ -138,7 +138,7 @@ function overnightOverlapMs(gapStartMs, gapEndMs) {
 export function detectSleepGapBoundary(timestampsMs = [], nowMs = Date.now(), options = {}) {
   const minOvernightGapMs = (options.minOvernightGapHours ?? 4) * HOUR_MS;
   const minOvernightOverlapMs = (options.minOvernightOverlapHours ?? 2) * HOUR_MS;
-  const minAnyGapMs = (options.minAnyGapHours ?? 6) * HOUR_MS;
+  const minAnyGapMs = (options.minAnyGapHours ?? 8) * HOUR_MS;
   const maxSessionSpanMs = (options.maxSessionSpanHours ?? 24) * HOUR_MS;
 
   const sorted = [...new Set(
