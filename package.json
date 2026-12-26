@@ -1,0 +1,28 @@
+{
+  "name": "daytrace",
+  "version": "0.1.0",
+  "description": "Local-first work ledger & daily/weekly report Agent Skill for multi-agent developers",
+  "license": "LicenseRef-MITNC-1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "daytrace": "./scripts/daytrace.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "daytrace": "node ./scripts/daytrace.mjs"
+  },
+  "keywords": [
+    "agent-skill",
+    "daily-report",
+    "weekly-report",
+    "worklog",
+    "git",
+    "codex",
+    "workbuddy",
+    "dsh",
+    "local-first"
+  ]
+}
