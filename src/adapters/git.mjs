@@ -9,14 +9,14 @@ import { formatLocalDay, isTimestampInRange } from '../core/time.mjs';
 export const id = 'git';
 export const label = 'Git Repositories';
 
-const GIT_TIMEOUT_MS = 5000;
+const DEFAULT_GIT_TIMEOUT_MS = 15000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 
-function runGit(repoPath, args) {
+function runGit(repoPath, args, timeoutMs = DEFAULT_GIT_TIMEOUT_MS) {
   return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
     cwd: repoPath,
     encoding: 'utf8',
-    timeout: GIT_TIMEOUT_MS,
+    timeout: timeoutMs,
     maxBuffer: GIT_MAX_BUFFER,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -27,16 +27,29 @@ function runGit(repoPath, args) {
   });
 }
 
-function resolveLogicalRepo(repoPath) {
+function resolveLogicalRepoInfo(repoPath) {
   try {
     const commonDir = runGit(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
     if (commonDir) {
-      return canonicalPathKey(commonDir);
+      const normalizedCommon = normalizeFsPath(commonDir);
+      // If commonDir ends with /.git, its parent directory is the canonical main repo root
+      // (maps Orca child worktrees like workspaces/crossborder-erp/arch-merge-chg001 back to the real repo name)
+      const mainRoot =
+        path.basename(normalizedCommon).toLowerCase() === '.git'
+          ? path.dirname(normalizedCommon)
+          : repoPath;
+      return {
+        logicalKey: canonicalPathKey(normalizedCommon),
+        displayName: deriveProjectName(mainRoot),
+      };
     }
   } catch {
     // Fallback to repoPath
   }
-  return canonicalPathKey(repoPath);
+  return {
+    logicalKey: canonicalPathKey(repoPath),
+    displayName: deriveProjectName(repoPath),
+  };
 }
 
 function resolveRepoSelfIdentities(repoPath, configuredAuthors = []) {
@@ -124,9 +137,9 @@ export function scan({
     if (!root) return;
     if (!explicit && canonicalPathKey(root) === homeKey) return;
     if (isPathExcluded(root, privacy.excludePaths)) return;
-    const logicalKey = resolveLogicalRepo(root);
-    if (!candidateRoots.has(logicalKey)) {
-      candidateRoots.set(logicalKey, root);
+    const info = resolveLogicalRepoInfo(root);
+    if (!candidateRoots.has(info.logicalKey)) {
+      candidateRoots.set(info.logicalKey, { repoRoot: root, displayName: info.displayName });
     }
   };
 
@@ -155,22 +168,28 @@ export function scan({
   const gapCodes = new Set();
   const sinceIso = new Date(startMs).toISOString();
   const untilIso = new Date(endMs).toISOString();
+  const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : DEFAULT_GIT_TIMEOUT_MS;
 
-  for (const [logicalKey, repoRoot] of candidateRoots.entries()) {
+  for (const [logicalKey, entry] of candidateRoots.entries()) {
+    const { repoRoot, displayName } = entry;
     if (!fs.existsSync(repoRoot)) continue;
-    const projectName = deriveProjectName(repoRoot);
+    const projectName = displayName || deriveProjectName(repoRoot);
     const projectAlias = projectAliases[repoRoot] || projectAliases[projectName] || null;
     const selfIds = resolveRepoSelfIdentities(repoRoot, config.authors);
 
     try {
-      const raw = runGit(repoRoot, [
-        'log',
-        '--all',
-        `--since=${sinceIso}`,
-        `--until=${untilIso}`,
-        '--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s',
-        '--shortstat',
-      ]);
+      const raw = runGit(
+        repoRoot,
+        [
+          'log',
+          '--all',
+          `--since=${sinceIso}`,
+          `--until=${untilIso}`,
+          '--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s',
+          '--shortstat',
+        ],
+        timeoutMs
+      );
 
       const commits = parseGitLogOutput(raw);
       const seenOids = new Set();

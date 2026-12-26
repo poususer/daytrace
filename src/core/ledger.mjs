@@ -550,7 +550,11 @@ export class Ledger {
     }
 
     const defaultStage =
-      obs.kind === 'git.commit' ? 'committed' : obs.kind === 'orca.item' ? 'note' : 'explored';
+      obs.kind === 'git.commit'
+        ? 'committed'
+        : obs.kind === 'orca.item'
+          ? 'note'
+          : 'explored';
     return this.createFact({
       effectiveDay: overrides.effectiveDay || obs.event_day,
       projectName: overrides.projectName || obs.project_name || 'general',

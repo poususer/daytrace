@@ -347,7 +347,7 @@ test('orca adapter reads bot-items.sqlite, infers project from PR link, and skip
     db.prepare(`INSERT INTO item_links (item_uid, kind, ref) VALUES ('u1', 'dispatch', 'ctx_abc')`).run();
     db.close();
 
-    const res = orca.scan({ startMs, endMs, config: { dbPath } });
+    const res = orca.scan({ startMs, endMs, config: { dataDir: dir, dbPath } });
     assert.equal(res.status, 'ok');
     assert.equal(res.observations.length, 1);
     assert.equal(res.observations[0].kind, 'orca.item');
@@ -433,6 +433,87 @@ test('dsh adapter isolates EISDIR/corrupt session entries without crashing scan'
     assert.equal(res.gapCode, 'CORRUPT');
     assert.equal(res.observations.length, 1);
     assert.equal(res.observations[0].label, '正常 dsh 会话');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('orca adapter captures bot & direct workspace sessions, folds dispatched workers via orchestration.db, enriches generic titles, and harvests worker CWDs', () => {
+  const dir = makeTempDir('daytrace-orca-sessions-');
+  try {
+    const day = '2026-12-26';
+    const { startMs, endMs } = dayRangeMs(day);
+    const inDay = startMs + 7200 * 1000;
+    const utcTaskTime = new Date(inDay).toISOString().replace('T', ' ').slice(0, 19);
+
+    // 1. Bots metadata
+    const botsDir = path.join(dir, '.orca', 'bots');
+    fs.mkdirSync(path.join(botsDir, 'bot-3'), { recursive: true });
+    fs.mkdirSync(path.join(botsDir, 'bot-6'), { recursive: true });
+    fs.writeFileSync(path.join(botsDir, 'bot-3', 'bot.json'), JSON.stringify({ name: '贝蒂' }), 'utf8');
+    fs.writeFileSync(path.join(botsDir, 'bot-6', 'bot.json'), JSON.stringify({ name: '洛可可' }), 'utf8');
+
+    // 2. orchestration.db: marks sid-worker as dispatched worker, enriches sid-coord-generic
+    const orchDbPath = path.join(dir, 'orchestration.db');
+    const odb = new DatabaseSync(orchDbPath);
+    odb.exec(`
+      CREATE TABLE dispatch_contexts (id TEXT PRIMARY KEY, assignee_orca_session_id TEXT);
+      CREATE TABLE runs (id TEXT PRIMARY KEY, coordinator_orca_session_id TEXT);
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, run_id TEXT, task_title TEXT, status TEXT, created_at TEXT);
+    `);
+    odb.prepare(`INSERT INTO dispatch_contexts VALUES ('ctx1', 'sid-worker')`).run();
+    odb.prepare(`INSERT INTO runs VALUES ('run1', 'sid-coord-generic')`).run();
+    odb.prepare(`INSERT INTO tasks VALUES ('t1', 'run1', '跨境电商 ERP 架构终审合稿', 'dispatched', ?)`).run(utcTaskTime);
+    odb.close();
+
+    // 3. agent-session-domain.db: 1 worker, 1 bot chat with real title, 1 bot chat with generic title + run, 1 housekeeping, 1 direct workspace chat
+    const sessionsDbPath = path.join(dir, 'agent-session-domain.db');
+    const sdb = new DatabaseSync(sessionsDbPath);
+    sdb.exec(`
+      CREATE TABLE journal_chat_state (session_id TEXT PRIMARY KEY, workspace_id TEXT, last_activity_at INTEGER);
+      CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT);
+    `);
+    const workerRepo = path.join(dir, 'crossborder-erp');
+    const directRepo = path.join(dir, 'video-reader');
+    const insState = sdb.prepare(`INSERT INTO journal_chat_state VALUES (?, ?, ?)`);
+    const insRec = sdb.prepare(`INSERT INTO agent_session_records VALUES (?, ?)`);
+
+    insState.run('sid-worker', `repo1::${workerRepo}`, inDay);
+    insRec.run('sid-worker', JSON.stringify({ provider: 'codex', providerConversationTitle: { title: 'Initialize Orca worker task_1' } }));
+
+    insState.run('sid-bot-real', 'folder:bot6', inDay + 1000);
+    insRec.run('sid-bot-real', JSON.stringify({ provider: 'antigravity', launchDirectory: path.join(botsDir, 'bot-6'), providerConversationTitle: { title: 'Discuss automated daily report design' } }));
+
+    insState.run('sid-coord-generic', 'folder:bot3', inDay + 2000);
+    insRec.run('sid-coord-generic', JSON.stringify({ provider: 'antigravity', launchDirectory: path.join(botsDir, 'bot-3'), providerConversationTitle: { title: 'Resume inherited active Run and work' } }));
+
+    insState.run('sid-tidy', 'folder:bot6', inDay + 3000);
+    insRec.run('sid-tidy', JSON.stringify({ provider: 'antigravity', launchDirectory: path.join(botsDir, 'bot-6'), providerConversationTitle: { title: 'Tidy up MEMORY.md and update memory files' } }));
+
+    insState.run('sid-direct', `repo2::${directRepo}`, inDay + 4000);
+    insRec.run('sid-direct', JSON.stringify({ provider: 'antigravity', providerConversationTitle: { title: '优化视频抽帧缓存策略' } }));
+    sdb.close();
+
+    const res = orca.scan({
+      startMs,
+      endMs,
+      config: {
+        dataDir: dir,
+        sessionsDbPath,
+        orchestrationDbPath: orchDbPath,
+        botsDir,
+      },
+    });
+
+    assert.equal(res.status, 'ok');
+    assert.equal(res.filteredWorkers, 1);
+    assert.equal(res.observations.length, 3);
+    assert.ok(res.observations.some((o) => o.label === 'Discuss automated daily report design' && o.projectName === 'orca:洛可可'));
+    assert.ok(res.observations.some((o) => o.label === '跨境电商 ERP 架构终审合稿' && o.projectName === 'orca:贝蒂'));
+    assert.ok(res.observations.some((o) => o.label === '优化视频抽帧缓存策略' && o.projectName === 'video-reader'));
+    // Worker workspace CWD is harvested for Git discovery!
+    assert.ok(res.discoveredCwds.includes(workerRepo));
+    assert.ok(res.discoveredCwds.includes(directRepo));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
