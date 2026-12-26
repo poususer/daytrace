@@ -739,3 +739,169 @@ test('rereview regressions: same-name repo isolation, confirmedFacts max-bytes b
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('rereview round-3 regressions: events-file root isolation, same-day newest fact wins, long rollback suppresses older positive fact, multi-gap 512 budget, and zero-byte wal creates no shm', () => {
+  const root = makeTempDir('daytrace-rr3-');
+  const repoA = path.join(root, 'a', 'importer-core');
+  const repoB = path.join(root, 'b', 'importer-core');
+  const evSameName = path.join(root, 'events-same-name.jsonl');
+  const evCorrupt = path.join(root, 'events-corrupt.jsonl');
+  try {
+    fs.mkdirSync(repoA, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoA, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repoA, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'tester@local.dev'], { cwd: repoA, stdio: 'ignore' });
+    fs.writeFileSync(path.join(repoA, 'a.txt'), 'a\n', 'utf8');
+    execFileSync('git', ['add', 'a.txt'], { cwd: repoA, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'core.hooksPath=', 'commit', '-m', 'feat(a): REPO_A_ONLY'], { cwd: repoA, stdio: 'ignore' });
+
+    const env = { DAYTRACE_HOME: root };
+    initBook({ bookId: 'work', dataRoot: root, repos: [repoA], authors: ['tester@local.dev'] });
+    runCli(['scan'], env);
+    runCli(['context', 'set', 'importer-core', '--phrase', 'APPROVED_A_ONLY', '--from', '2026-12-26'], env);
+
+    // 1. events-file with same project name but different projectRoot must be excluded from scoped project A
+    fs.writeFileSync(
+      evSameName,
+      JSON.stringify({
+        time: '2026-12-26T10:00:00+08:00',
+        id: 'ev-b-1',
+        project: 'importer-core',
+        projectRoot: repoB,
+        actor: 'self',
+        kind: 'git.commit',
+        label: 'EVENTS_B_OTHER_ROOT_COMMIT',
+      }) + '\n',
+      'utf8'
+    );
+    const evScoped = buildDraftBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      project: 'importer-core',
+      sources: [],
+      eventsFile: evSameName,
+    });
+    assert.equal(JSON.stringify(evScoped).includes('EVENTS_B_OTHER_ROOT_COMMIT'), false);
+    assert.equal(JSON.stringify(evScoped).includes(repoB), false);
+
+    // 2. Same-day facts of identical byte length: newest recorded_at wins over older when budget only fits one
+    const root2 = makeTempDir('daytrace-rr3-order-');
+    try {
+      initBook({ bookId: 'work', dataRoot: root2 });
+      addNote({
+        bookId: 'work',
+        dataRoot: root2,
+        day: '2026-12-26',
+        project: 'orders',
+        summary: 'FACT_OLDER_A_' + '甲'.repeat(60),
+        stage: 'committed',
+        visibility: 'reportable',
+      });
+      // Ensure strictly greater recorded_at timestamp
+      const startWait = Date.now();
+      while (Date.now() - startWait < 15) {
+        // busy wait 15ms
+      }
+      addNote({
+        bookId: 'work',
+        dataRoot: root2,
+        day: '2026-12-26',
+        project: 'orders',
+        summary: 'FACT_NEWER_B_' + '乙'.repeat(60),
+        stage: 'committed',
+        visibility: 'reportable',
+      });
+      const bOrder = buildDraftBrief({
+        bookId: 'work',
+        dataRoot: root2,
+        anchorDay: '2026-12-26',
+        sources: [],
+        maxBytes: 750,
+      });
+      const bOrderStr = JSON.stringify(bOrder);
+      assert.ok(Buffer.byteLength(bOrderStr, 'utf8') + 1 <= 750);
+      assert.match(bOrderStr, /FACT_NEWER_B_/);
+      assert.equal(bOrderStr.includes('FACT_OLDER_A_'), false);
+    } finally {
+      fs.rmSync(root2, { recursive: true, force: true });
+    }
+
+    // 3. Long rollback that overflows budget must suppress older positive fact of the SAME work_item
+    const root3 = makeTempDir('daytrace-rr3-rb-');
+    try {
+      initBook({ bookId: 'work', dataRoot: root3 });
+      const first = addNote({
+        bookId: 'work',
+        dataRoot: root3,
+        day: '2026-12-26',
+        project: 'recon',
+        summary: 'OLD_POSITIVE_COMMITTED_CHANGE',
+        stage: 'committed',
+        visibility: 'reportable',
+      });
+      addNote({
+        bookId: 'work',
+        dataRoot: root3,
+        day: '2026-12-26',
+        project: 'recon',
+        workItemId: first.workItemId,
+        summary: '灰度回滚说明',
+        qualifier: '详细回滚原因记录'.repeat(60),
+        stage: 'rolled_back',
+        visibility: 'reportable',
+      });
+      const bRb = buildDraftBrief({
+        bookId: 'work',
+        dataRoot: root3,
+        anchorDay: '2026-12-26',
+        sources: [],
+        maxBytes: 850,
+      });
+      const bRbStr = JSON.stringify(bRb);
+      assert.ok(Buffer.byteLength(bRbStr, 'utf8') + 1 <= 850);
+      // Must NOT expose OLD_POSITIVE_COMMITTED_CHANGE without its rollback!
+      assert.equal(bRbStr.includes('OLD_POSITIVE_COMMITTED_CHANGE'), false);
+      assert.equal(bRb.truncatedFactCount, 2);
+    } finally {
+      fs.rmSync(root3, { recursive: true, force: true });
+    }
+
+    // 4. Multi-gap fixed envelope still strictly obeys maxBytes=512
+    const root4 = makeTempDir('daytrace-rr3-gaps-');
+    try {
+      initBook({ bookId: 'work', dataRoot: root4 });
+      const badDir = path.join(root4, 'not-a-db-dir');
+      fs.mkdirSync(badDir, { recursive: true });
+      const cfgPath = path.join(root4, 'books', 'work', 'config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfg.adapters.codex = { enabled: true, dbPath: badDir };
+      cfg.adapters.orca = { enabled: true, dbPath: badDir, sessionDbPath: badDir };
+      cfg.adapters.workbuddy = { enabled: true, dbPaths: [badDir] };
+      cfg.adapters.antigravity = { enabled: true, dbPaths: [badDir] };
+      cfg.adapters['claude-code'] = { enabled: true, historyPath: badDir };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+      fs.writeFileSync(evCorrupt, 'null\n', 'utf8');
+
+      const out512 = runCli(
+        ['brief', '--day', '2026-12-26', '--sources', 'all', '--events-file', evCorrupt, '--max-bytes', '512'],
+        { DAYTRACE_HOME: root4 }
+      );
+      assert.ok(Buffer.byteLength(out512, 'utf8') <= 512);
+    } finally {
+      fs.rmSync(root4, { recursive: true, force: true });
+    }
+
+    // 5. Leftover 0-byte ledger.sqlite3-wal must still use immutable readOnly and create ZERO -shm file
+    const bookDir = path.join(root, 'books', 'work');
+    const zeroWal = path.join(bookDir, 'ledger.sqlite3-wal');
+    fs.writeFileSync(zeroWal, '');
+    const beforeFiles = fs.readdirSync(bookDir).sort();
+    runCli(['brief', '--day', '2026-12-26', '--sources', 'none', '--no-scan'], env);
+    const afterFiles = fs.readdirSync(bookDir).sort();
+    assert.deepEqual(afterFiles, beforeFiles);
+    assert.equal(fs.existsSync(path.join(bookDir, 'ledger.sqlite3-shm')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

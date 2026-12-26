@@ -114,8 +114,13 @@ export class Ledger {
     this.bookDir = getBookDir(this.bookId, this.dataRoot);
     this.dbPath = getLedgerPath(this.bookId, this.dataRoot);
     if (this.readOnly) {
-      const hasLiveWal = fs.existsSync(`${this.dbPath}-wal`);
-      const target = hasLiveWal ? this.dbPath : `${pathToFileURL(this.dbPath).href}?immutable=1`;
+      let hasActiveWal = false;
+      try {
+        hasActiveWal = fs.statSync(`${this.dbPath}-wal`).size > 0;
+      } catch {
+        hasActiveWal = false;
+      }
+      const target = hasActiveWal ? this.dbPath : `${pathToFileURL(this.dbPath).href}?immutable=1`;
       this.db = new DatabaseSync(target, { readOnly: true });
     } else {
       ensurePrivateDir(this.bookDir);

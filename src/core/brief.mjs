@@ -117,7 +117,8 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
       eventDay: formatLocalDay(eventAt),
       actor,
       projectName: obj.project ? cleanSafe(obj.project, privacy, 80) : 'general',
-      projectRoot: null,
+      // Kept strictly for internal root-level scope matching; never emitted in brief output
+      projectRoot: obj.projectRoot ? normalizeFsPath(obj.projectRoot) : null,
       projectAlias: obj.projectAlias ? cleanSafe(obj.projectAlias, privacy, 80) : null,
       label,
       detail,
@@ -623,12 +624,14 @@ export function buildDraftBrief({
     safeProjectScope = cleanSafe(rawScopeSubject, cfg.privacy, 100) || null;
   }
 
-  // Prioritize confirmed facts: rollbacks first, then newest effective day (never truncate qualifiers mid-sentence)
+  // Prioritize confirmed facts: rollbacks first, then newest effective day, then newest recorded_at
   const prioritizedFacts = [...confirmedFacts].sort((a, b) => {
     const rbA = a.stage === 'rolled_back' ? 0 : 1;
     const rbB = b.stage === 'rolled_back' ? 0 : 1;
     if (rbA !== rbB) return rbA - rbB;
-    return String(b.effective_day || '').localeCompare(String(a.effective_day || ''));
+    const dayCmp = String(b.effective_day || '').localeCompare(String(a.effective_day || ''));
+    if (dayCmp !== 0) return dayCmp;
+    return (b.recorded_at || 0) - (a.recorded_at || 0);
   });
 
   // Sort live observations by signal priority (deliverables & self commits first, newest within same tier)
@@ -657,11 +660,40 @@ export function buildDraftBrief({
     previousSessionCount: previousSessionObs.length,
     truncatedFactCount: 0,
     truncatedEvidenceCount: 0,
-    gaps: live.gaps,
+    gaps: [...live.gaps],
   };
+
+  // Ensure fixed envelope (including gaps) fits inside budget before packing entries
+  if (Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+    let droppedGaps = 0;
+    while (basePack.gaps.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+      basePack.gaps.pop();
+      droppedGaps++;
+    }
+    if (droppedGaps > 0) {
+      const summaryGap = { source: `+${droppedGaps} sources`, code: 'TRUNCATED' };
+      basePack.gaps.push(summaryGap);
+      if (Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
+        basePack.gaps.pop();
+      }
+    }
+    const fixedBytes = Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1;
+    if (fixedBytes > budget) {
+      throw new Error(`Brief envelope (${fixedBytes} bytes) exceeds --max-bytes (${budget}). Increase --max-bytes.`);
+    }
+  }
+
+  // Never emit an older positive fact if a newer or rolled_back fact for the same work_item_id was dropped
+  const droppedWorkItemIds = new Set();
+  const keptFactWorkItemIds = [];
 
   let fSeq = 1;
   for (const f of prioritizedFacts) {
+    if (f.work_item_id && droppedWorkItemIds.has(f.work_item_id)) {
+      basePack.truncatedFactCount++;
+      continue;
+    }
+
     const prevProjectsLen = projectsOut.length;
     const prevProjSeq = projSeq;
     const prevKeys = new Set(projKeyToRef.keys());
@@ -687,9 +719,11 @@ export function buildDraftBrief({
           if (!prevKeys.has(k)) projKeyToRef.delete(k);
         }
       }
+      if (f.work_item_id) droppedWorkItemIds.add(f.work_item_id);
       basePack.truncatedFactCount++;
       continue;
     }
+    keptFactWorkItemIds.push(f.work_item_id || null);
     fSeq++;
   }
 
@@ -733,15 +767,40 @@ export function buildDraftBrief({
     eSeq++;
   }
 
+  const pruneOrphanProjects = () => {
+    const usedRefs = new Set();
+    for (const f of basePack.confirmedFacts) {
+      if (f.projectRef) usedRefs.add(f.projectRef);
+    }
+    for (const e of basePack.evidence) {
+      if (e.projectRef) usedRefs.add(e.projectRef);
+    }
+    basePack.projects = basePack.projects.filter((p) => usedRefs.has(p.id));
+  };
+
   // Re-verify final byte length in case truncated counts gained a digit (e.g. 9 -> 10)
   while (basePack.evidence.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
     basePack.evidence.pop();
     basePack.truncatedEvidenceCount++;
+    pruneOrphanProjects();
   }
   while (basePack.confirmedFacts.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
     basePack.confirmedFacts.pop();
+    const poppedWorkId = keptFactWorkItemIds.pop();
     basePack.truncatedFactCount++;
+    // If popping a fact drops a work item's rollback/newer record, also drop older facts of that same work item
+    if (poppedWorkId) {
+      for (let idx = basePack.confirmedFacts.length - 1; idx >= 0; idx--) {
+        if (keptFactWorkItemIds[idx] === poppedWorkId) {
+          basePack.confirmedFacts.splice(idx, 1);
+          keptFactWorkItemIds.splice(idx, 1);
+          basePack.truncatedFactCount++;
+        }
+      }
+    }
+    pruneOrphanProjects();
   }
+  pruneOrphanProjects();
 
   return basePack;
 }

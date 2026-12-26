@@ -133,7 +133,11 @@ function detectAdapterPresence(adapterId, adapterCfg = {}) {
         path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
       ]);
     case 'dsh':
-      return checkAny([adapterCfg.sessionsDir, adapterCfg.dshDir, path.join(home, '.dsh', 'sessions')]);
+      return checkAny([
+        adapterCfg.sessionsDir,
+        adapterCfg.dshDir ? path.join(adapterCfg.dshDir, 'sessions') : null,
+        path.join(home, '.dsh', 'sessions'),
+      ]);
     case 'claude-code':
       return checkAny([adapterCfg.historyPath, path.join(home, '.claude', 'history.jsonl')]);
     default:
