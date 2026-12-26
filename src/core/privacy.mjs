@@ -23,6 +23,135 @@ const INLINE_REDACT_PATTERNS = [
 
 const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b/g;
 
+const PATH_START_RE =
+  /(?<![A-Za-z0-9_:/\\])(?:[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)/g;
+
+const PATH_STOP_CHAR_RE = /[\r\n"'`<>|，。；：、（）【】]/;
+const FILE_EXT_RE = /\.[A-Za-z0-9]{1,8}$/;
+const ASCII_PROSE_STOP_WORDS = new Set([
+  'and', 'or', 'to', 'from', 'with', 'in', 'on', 'at', 'for', 'by', 'of',
+  'is', 'are', 'was', 'were', 'has', 'have', 'had', 'the', 'a', 'an', 'under',
+]);
+
+function looksLikePathStart(str) {
+  return /^(?:[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)/.test(
+    str
+  );
+}
+
+export function stripLocalPaths(input) {
+  if (typeof input !== 'string' || !input) return input;
+  let out = '';
+  let cursor = 0;
+  PATH_START_RE.lastIndex = 0;
+
+  while (true) {
+    PATH_START_RE.lastIndex = cursor;
+    const match = PATH_START_RE.exec(input);
+    if (!match) {
+      out += input.slice(cursor);
+      break;
+    }
+
+    const start = match.index;
+    out += input.slice(cursor, start);
+
+    let i = start + match[0].length;
+    let openParens = 0;
+    let openBrackets = 0;
+
+    while (i < input.length) {
+      const ch = input[i];
+      if (PATH_STOP_CHAR_RE.test(ch)) break;
+
+      if (ch === '(') {
+        openParens++;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        if (openParens > 0) {
+          openParens--;
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (ch === '[') {
+        openBrackets++;
+        i++;
+        continue;
+      }
+      if (ch === ']') {
+        if (openBrackets > 0) {
+          openBrackets--;
+          i++;
+          continue;
+        }
+        break;
+      }
+
+      if (ch === ',' || ch === ';') {
+        // Keep punctuation only if path continues with a separator shortly after
+        const rest = input.slice(i + 1, i + 40);
+        if (/^[^\r\n"'`<>|，。；：、（）【】]*[\\/]/.test(rest)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+
+      if (ch === ' ' || ch === '\t') {
+        // Peek the next whitespace-delimited token (up to stop char)
+        let j = i;
+        while (j < input.length && (input[j] === ' ' || input[j] === '\t')) j++;
+        let k = j;
+        while (k < input.length && input[k] !== ' ' && input[k] !== '\t' && !PATH_STOP_CHAR_RE.test(input[k])) {
+          k++;
+        }
+        const nextTok = input.slice(j, k);
+        if (!nextTok || looksLikePathStart(nextTok)) break;
+
+        const cleanNext = nextTok.replace(/[),;]+$/, '');
+        const hasSepInNext = /[\\/]/.test(nextTok);
+        const currentSlice = input.slice(start, i);
+        const alreadyHasExt = FILE_EXT_RE.test(currentSlice);
+
+        if (hasSepInNext) {
+          i = j;
+          continue;
+        }
+        if (!alreadyHasExt) {
+          // Allow parenthesized suffix (e.g. "(x86)", "(copy)"), extension token ("report.pdf"),
+          // or multi-word ASCII folder/file name (e.g. "Client Secrets") as long as not a prose connector
+          if (
+            /^\([^)]+\)$/.test(cleanNext) ||
+            FILE_EXT_RE.test(cleanNext) ||
+            (/^[A-Za-z0-9._-]+$/.test(cleanNext) && !ASCII_PROSE_STOP_WORDS.has(cleanNext.toLowerCase()))
+          ) {
+            // Also check if another separator appears after this token (e.g. "Program Files (x86)\Vendor")
+            i = j;
+            continue;
+          }
+        }
+        break;
+      }
+
+      i++;
+    }
+
+    // Trim trailing unmatched sentence punctuation like "." or ":" if not part of path
+    while (i > start + match[0].length && /[,;:]/.test(input[i - 1])) {
+      i--;
+    }
+
+    out += '[LOCAL_PATH]';
+    cursor = i;
+  }
+
+  return out;
+}
+
 export function isPathExcluded(targetPath, excludePaths = []) {
   const key = canonicalPathKey(targetPath);
   if (!key) return false;
@@ -124,17 +253,7 @@ export function sanitizeText(rawText, options = {}) {
   }
 
   if (stripPaths) {
-    // Strip Windows drive paths (backslash or forward slash, including spaces before separators/extensions),
-    // UNC paths, home-relative ~/ paths, and common Unix system/user roots before external export.
-    const next = text
-      .replace(
-        /(?:[A-Za-z]:[\\/]|\\\\[^\s\\/"'`<>|]+[\\/])(?:[^\s"'`<>|;,)）\]}]+|\s+(?=[^\s"'`<>|;,)）\]}]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))))+/g,
-        '[LOCAL_PATH]'
-      )
-      .replace(
-        /(?:~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private)\/)(?:[^\s"'`<>|;,)）\]}]+|\s+(?=[^\s"'`<>|;,)）\]}]*(?:\/|\.[A-Za-z0-9]{1,8}(?:\b|$))))+/g,
-        '[LOCAL_PATH]'
-      );
+    const next = stripLocalPaths(text);
     if (next !== text) {
       redacted = true;
       text = next;

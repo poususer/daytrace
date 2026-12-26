@@ -95,7 +95,7 @@ export function scanRange({
         });
       } catch (err) {
         rawResult = {
-          sourceId: `${adapter.id}-local`,
+          sourceId: adapter.sourceId || `${adapter.id}-local`,
           adapter: adapter.id,
           label: adapter.label || adapter.id,
           status: 'partial',

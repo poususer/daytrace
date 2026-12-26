@@ -7,6 +7,7 @@ import { isPathExcluded, sanitizeText, sanitizeTitle } from '../core/privacy.mjs
 import { formatLocalDay, isTimestampInRange, normalizeTimestampMs } from '../core/time.mjs';
 
 export const id = 'orca';
+export const sourceId = 'orca-items-local';
 export const label = 'Orca Items';
 
 function defaultOrcaItemsDbPath() {
