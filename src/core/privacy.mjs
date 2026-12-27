@@ -15,17 +15,24 @@ function secretMaskIfLong(mask, minLen) {
   };
 }
 
+const JWT_COMPACT_RE = /^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})?$/;
+
+function redactMaybeWrappedJwt(match, token) {
+  const compact = String(token || '').replace(/\s+/g, '');
+  return JWT_COMPACT_RE.test(compact) ? '[REDACTED:JWT]' : match;
+}
+
 const INLINE_REDACT_PATTERNS = [
-  { name: 'openai_key', re: /\bsk-([A-Za-z0-9_-]+(?:\s+[A-Za-z0-9_-]{4,}){0,2})/g, replacer: secretMaskIfLong('[REDACTED:KEY]', 20) },
-  { name: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_([A-Za-z0-9]+(?:\s+[A-Za-z0-9]{4,}){0,2})/g, replacer: secretMaskIfLong('[REDACTED:TOKEN]', 20) },
-  { name: 'github_pat', re: /\bgithub_pat_([A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]{4,}){0,2})/g, replacer: secretMaskIfLong('[REDACTED:TOKEN]', 20) },
+  { name: 'openai_key', re: /\bsk-([A-Za-z0-9_-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9_-]+)*)/g, replacer: secretMaskIfLong('[REDACTED:KEY]', 20) },
+  { name: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_([A-Za-z0-9]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9]+)*)/g, replacer: secretMaskIfLong('[REDACTED:TOKEN]', 20) },
+  { name: 'github_pat', re: /\bgithub_pat_([A-Za-z0-9_]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9_]+)*)/g, replacer: secretMaskIfLong('[REDACTED:TOKEN]', 20) },
   { name: 'slack_token', re: /\bxox[baprs]-[A-Za-z0-9-]{12,}\b/g, mask: '[REDACTED:TOKEN]' },
   { name: 'aws_key', re: /\bAKIA[0-9A-Z]{16}\b/g, mask: '[REDACTED:KEY]' },
-  { name: 'aws_secret', re: /\bAWS_SECRET_ACCESS_KEY\s*=\s*[A-Za-z0-9/+=]{20,}/gi, mask: 'AWS_SECRET_ACCESS_KEY=[REDACTED:KEY]' },
+  { name: 'aws_secret', re: /\bAWS_SECRET_ACCESS_KEY[ \t]*=[ \t]*([A-Za-z0-9/+=]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9/+=]+)*)/gi, replacer: secretMaskIfLong('AWS_SECRET_ACCESS_KEY=[REDACTED:KEY]', 20) },
   { name: 'google_key', re: /\bAIza[0-9A-Za-z_-]{35,}\b/g, mask: '[REDACTED:KEY]' },
-  { name: 'bearer_token', re: /\bBearer\s+([A-Za-z0-9._~+/=-]+(?:\s+[A-Za-z0-9._~+/=-]{4,}){0,2})/gi, replacer: secretMaskIfLong('Bearer [REDACTED:TOKEN]', 20) },
-  { name: 'jwt', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})?\b/g, mask: '[REDACTED:JWT]' },
-  { name: 'basic_auth', re: /\bAuthorization\s*:\s*Basic\s+[A-Za-z0-9+/=]{6,}/gi, mask: 'Authorization: Basic [REDACTED:CRED]' },
+  { name: 'bearer_token', re: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9._~+/=-]+)*)/gi, replacer: secretMaskIfLong('Bearer [REDACTED:TOKEN]', 20) },
+  { name: 'jwt', re: /\b(eyJ[A-Za-z0-9_.-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9_.-]+)*)/g, replacer: redactMaybeWrappedJwt },
+  { name: 'basic_auth', re: /\bAuthorization\s*:\s*Basic[ \t]+[A-Za-z0-9+/=]{6,}/gi, mask: 'Authorization: Basic [REDACTED:CRED]' },
   { name: 'cookie_session', re: /\bCookie\s*:\s*[A-Za-z0-9_-]+\s*=\s*[A-Za-z0-9._~%+-]{6,}/gi, mask: 'Cookie: [REDACTED:COOKIE]' },
   { name: 'url_creds', re: /([a-z][a-z0-9+.-]*:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, mask: '$1[REDACTED:CRED]@' },
   { name: 'email', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, mask: '[REDACTED:EMAIL]' },
@@ -35,7 +42,7 @@ const INLINE_REDACT_PATTERNS = [
 const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b/g;
 
 const PATH_START_RE =
-  /(?:file:\/\/\/?[^\s"'`<>|;,)）\]}]+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|(?<![\\\/A-Za-z0-9_])\\\\[^\s\\/"'`<>|]+[\\/]|(?<![A-Za-z0-9_:/\\])\/\/[^\s\/"'`<>|]+[\/]|(?<![A-Za-z0-9_:/\\])%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?<![A-Za-z0-9_\\/])(?:\.\.[\\/])+|(?<![A-Za-z0-9_:/\\])~[\\/]|(?<![A-Za-z0-9_:/\\])\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/g;
+  /(?:file:\/\/\/?[^\s"'`<>|;,)）\]}]+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|(?<![\\\/A-Za-z0-9_])\\\\[^\s\\/"'`<>|]+[\\/]|(?<![A-Za-z0-9_:/\\])\/\/(?!(?:TODO|FIXME|NOTE|HACK|XXX|BUG)\b)[A-Za-z0-9._-]+\/[A-Za-z0-9._-]|(?<![A-Za-z0-9_:/\\])%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?<![A-Za-z0-9_\\/])(?:\.\.[\\/])+|(?<![A-Za-z0-9_:/\\])~[\\/]|(?<![A-Za-z0-9_:/\\])\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/g;
 
 const PATH_STOP_CHAR_RE = /[\r\n"'`<>|。：、【】]/;
 const FILE_EXT_RE = /\.[A-Za-z0-9]{1,8}$/;
@@ -46,7 +53,7 @@ const ASCII_PROSE_STOP_WORDS = new Set([
 ]);
 
 function looksLikePathStart(str) {
-  return /^(?:file:\/\/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|\/\/[^\s\/"'`<>|]+[\/]|%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?:\.\.[\\/])+|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/.test(
+  return /^(?:file:\/\/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|\/\/(?!(?:TODO|FIXME|NOTE|HACK|XXX|BUG)\b)[A-Za-z0-9._-]+\/[A-Za-z0-9._-]|%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?:\.\.[\\/])+|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/.test(
     str
   );
 }
@@ -199,12 +206,42 @@ export function stripUnsafeChars(text) {
     .trim();
 }
 
+const INJECTION_BLOCK_TAG_RE = /<(\/?)(SYSTEM_MESSAGE|ADDITIONAL_METADATA)(?:[\s/][^>]*)?>/gi;
+
+function stripTaggedBlocksLinear(text) {
+  INJECTION_BLOCK_TAG_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let depth = 0;
+  let match;
+  while ((match = INJECTION_BLOCK_TAG_RE.exec(text)) !== null) {
+    const isClose = match[1] === '/';
+    if (!isClose) {
+      if (depth === 0) {
+        out += text.slice(cursor, match.index) + ' ';
+      }
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) {
+        cursor = INJECTION_BLOCK_TAG_RE.lastIndex;
+      }
+    } else {
+      // Stray closing tag outside block: drop the tag itself
+      out += text.slice(cursor, match.index) + ' ';
+      cursor = INJECTION_BLOCK_TAG_RE.lastIndex;
+    }
+  }
+  if (depth === 0) {
+    out += text.slice(cursor);
+  }
+  return out;
+}
+
 export function stripPromptInjection(text) {
   if (typeof text !== 'string') return '';
-  return text
-    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, ' ')
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, ' ')
-    .replace(/<\/?[A-Z_]+>/g, ' ');
+  return stripTaggedBlocksLinear(text)
+    .replace(/<\/?[A-Z][A-Z0-9_]{2,}(?:[\s/][^>]*)?>/g, ' ');
 }
 
 export function containsHighRiskSecret(text) {
