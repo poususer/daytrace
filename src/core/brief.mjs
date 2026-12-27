@@ -364,35 +364,54 @@ export function buildDraftBrief({
   let factEndDay;
 
   const openExistingLedger = () => (ledgerExists ? new Ledger(cfg.bookId, dataRoot, { readOnly: true }) : null);
-  const ledger = openExistingLedger();
+
+  let ledger = null;
+  let ledgerUsable = true;
+  let ledgerGap = null;
+  try {
+    ledger = openExistingLedger();
+  } catch {
+    ledger = null;
+    ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
+  }
 
   try {
     if (ledger) {
-      suppressedKeys = ledger.getSuppressedKeys({ includeConfirmed: true });
-      ledgerProjects = ledger.listProjects(resolvedAnchor);
-      if (project) {
-        try {
-          scopedProject = ledger.resolveProject(project);
-        } catch (err) {
-          if (/Ambiguous project/i.test(err.message)) throw err;
-          // Project may exist only in live sources (not yet persisted to SQLite)
-          scopedProject = {
-            id: null,
-            slug: String(project).trim().toLowerCase(),
-            name: String(project).trim(),
-            public_alias: null,
-            canonical_key: null,
-          };
-          scopedFromLiveOnly = true;
+      try {
+        suppressedKeys = ledger.getSuppressedKeys({ includeConfirmed: true });
+        ledgerProjects = ledger.listProjects(resolvedAnchor);
+        if (project) {
+          try {
+            scopedProject = ledger.resolveProject(project);
+          } catch (err) {
+            if (/Ambiguous project/i.test(err.message)) throw err;
+            // Project may exist only in live sources (not yet persisted to SQLite)
+            scopedProject = {
+              id: null,
+              slug: String(project).trim().toLowerCase(),
+              name: String(project).trim(),
+              public_alias: null,
+              canonical_key: null,
+            };
+            scopedFromLiveOnly = true;
+          }
         }
-      }
-      if (period === 'day' && !hasExplicitDay && !hasExplicitRange) {
-        const chk = ledger.getLatestCheckpoint('daily', nowMs);
-        if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
-          latestCheckpoint = chk;
+        if (period === 'day' && !hasExplicitDay && !hasExplicitRange) {
+          const chk = ledger.getLatestCheckpoint('daily', nowMs);
+          if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
+            latestCheckpoint = chk;
+          }
         }
+      } catch (err) {
+        if (/Ambiguous project/i.test(err.message)) throw err;
+        // Local ledger became unreadable mid-read: degrade to a data gap instead of failing the whole brief.
+        ledgerUsable = false;
+        ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
+        suppressedKeys = new Set();
+        ledgerProjects = [];
       }
-    } else if (project) {
+    }
+    if ((!ledger || !ledgerUsable) && project) {
       scopedProject = {
         id: null,
         slug: String(project).trim().toLowerCase(),
@@ -460,35 +479,42 @@ export function buildDraftBrief({
       };
     }
 
-    if (ledger && !scopedFromLiveOnly) {
-      let rawFacts = ledger.queryFactsByRange(factStartDay, factEndDay, {
-        onlyReportable: true,
-        includeRetracted: false,
-        projectId: scopedProject?.id || null,
-      });
-      if (latestCheckpoint) {
-        rawFacts = rawFacts.filter((f) => f.recorded_at >= latestCheckpoint.cutoff_ms);
-      }
-      confirmedFacts = rawFacts;
+    if (ledger && ledgerUsable && !scopedFromLiveOnly) {
+      try {
+        let rawFacts = ledger.queryFactsByRange(factStartDay, factEndDay, {
+          onlyReportable: true,
+          includeRetracted: false,
+          projectId: scopedProject?.id || null,
+        });
+        if (latestCheckpoint) {
+          rawFacts = rawFacts.filter((f) => f.recorded_at >= latestCheckpoint.cutoff_ms);
+        }
+        confirmedFacts = rawFacts;
 
-      storedPendingObs = ledger
-        .listObservationsByTimeRange(scanStartMs, scanEndMs, { status: 'pending' })
-        .map((o) => ({
-          sourceId: o.source_id,
-          adapter: o.adapter,
-          objectKey: o.object_key,
-          kind: o.kind,
-          eventAt: o.event_at,
-          eventDay: o.event_day,
-          actor: o.actor || 'unknown',
-          project_id: o.project_id,
-          project_canonical_key: o.project_canonical_key || null,
-          projectRoot: o.project_root || null,
-          projectName: o.project_name || 'general',
-          projectAlias: o.project_alias || null,
-          label: o.label,
-          detail: o.detail,
-        }));
+        storedPendingObs = ledger
+          .listObservationsByTimeRange(scanStartMs, scanEndMs, { status: 'pending' })
+          .map((o) => ({
+            sourceId: o.source_id,
+            adapter: o.adapter,
+            objectKey: o.object_key,
+            kind: o.kind,
+            eventAt: o.event_at,
+            eventDay: o.event_day,
+            actor: o.actor || 'unknown',
+            project_id: o.project_id,
+            project_canonical_key: o.project_canonical_key || null,
+            projectRoot: o.project_root || null,
+            projectName: o.project_name || 'general',
+            projectAlias: o.project_alias || null,
+            label: o.label,
+            detail: o.detail,
+          }));
+      } catch {
+        ledgerUsable = false;
+        ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
+        confirmedFacts = [];
+        storedPendingObs = [];
+      }
     }
   } finally {
     ledger?.close();
@@ -660,7 +686,7 @@ export function buildDraftBrief({
     previousSessionCount: previousSessionObs.length,
     truncatedFactCount: 0,
     truncatedEvidenceCount: 0,
-    gaps: [...live.gaps],
+    gaps: [...live.gaps, ...(ledgerGap ? [ledgerGap] : [])],
   };
 
   // Ensure fixed envelope (including gaps) fits inside budget before packing entries

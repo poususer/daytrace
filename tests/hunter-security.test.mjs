@@ -25,8 +25,8 @@ import { sanitizeBookId } from '../src/core/paths.mjs';
  * 本文件只运行在内存 / 临时目录，绝不读写真实用户账本。
  * 分两类用例：
  *  - 稳固防线：断言应当安全的输出保持不变（这些用例必须全绿）。
- *  - [BUG-REPRO] 复现：把当前源码“真实可复现”的隐患以断言固定下来，
- *    断言的是“缺陷确实存在”这一观测事实，供修复时反向对照。
+ *  - 修复生效回归：断言已修复的安全隐患不再复现（凭据/路径被脱敏、
+ *    注入块被剥离、损坏账本优雅降级为数据缺口）。
  */
 
 function makeTempRoot() {
@@ -289,25 +289,27 @@ test('量级反例：数千条事件在严格字节预算内稳定截断、时�
 });
 
 // ---------------------------------------------------------------------------
-// 四、[BUG-REPRO] 真实可复现隐患（断言“缺陷确实存在”，供修复对照）
+// 四、修复生效回归（断言隐患不再复现）
 // ---------------------------------------------------------------------------
 
-test('[BUG-REPRO] 折行/多行凭据逃过脱敏（空白在脱敏之后才折叠）', () => {
+test('修复回归：折行/多行凭据被脱敏，不再漏出 token 主体', () => {
   const bearer = sanitizeText(
     'Authorization: Bearer abcdefg\nhijklmnopqrstuvwxyz1234567890',
     { maxLength: 0, redactPrivateIps: true }
   );
-  // 缺陷：token 主体（26 字符）在换行断开后漏出
-  assert.match(bearer.text, /hijklmnopqrstuvwxyz1234567890/);
+  assert.doesNotMatch(bearer.text, /hijklmnopqrstuvwxyz1234567890/);
+  assert.match(bearer.text, /Bearer \[REDACTED:TOKEN\]/);
 
   const sk = sanitizeText('token sk-abc\ndefghijklmnopqrstuvwxyz12345', { maxLength: 0 });
-  assert.match(sk.text, /defghijklmnopqrstuvwxyz12345/);
+  assert.doesNotMatch(sk.text, /defghijklmnopqrstuvwxyz12345/);
+  assert.match(sk.text, /\[REDACTED:KEY\]/);
 
   const ghp = sanitizeText('token ghp_abcdefghijklmnop\nqrstuvwxyz123456', { maxLength: 0 });
-  assert.match(ghp.text, /qrstuvwxyz123456/);
+  assert.doesNotMatch(ghp.text, /qrstuvwxyz123456/);
+  assert.match(ghp.text, /\[REDACTED:TOKEN\]/);
 });
 
-test('[BUG-REPRO] 常见密钥格式漏网：Google/AWS密钥/基础认证/Cookie/两段JWT', () => {
+test('修复回归：Google/AWS密钥/基础认证/Cookie/两段JWT 均被脱敏', () => {
   const res = sanitizeText(
     'key AIzaSyD-abcdefghijklmnopqrstuvwxyz123456 ' +
       'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY ' +
@@ -323,21 +325,25 @@ test('[BUG-REPRO] 常见密钥格式漏网：Google/AWS密钥/基础认证/Cooki
     'session=abcdef1234567890',
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0',
   ]) {
-    assert.ok(res.text.includes(leaked), `应复现漏网格式: ${leaked}`);
+    assert.equal(res.text.includes(leaked), false, `密钥格式漏网: ${leaked}`);
   }
+  assert.match(res.text, /\[REDACTED:JWT\]/);
+  assert.match(res.text, /Basic \[REDACTED:CRED\]/);
+  assert.match(res.text, /\[REDACTED:COOKIE\]/);
 });
 
-test('[BUG-REPRO] 正斜杠UNC与%环境变量%风格的本地路径未被剥离', () => {
+test('修复回归：正斜杠UNC/%环境变量%/相对上级路径均被剥离', () => {
   const res = sanitizeText(
     '见 //server/share/secret/a.ts 与 %USERPROFILE%\\secret\\a.ts 与 ..\\..\\secret\\a.ts 完成',
     { maxLength: 0, stripPaths: true }
   );
   for (const leaked of ['//server/share', '%USERPROFILE%', '..\\..\\secret']) {
-    assert.ok(res.text.includes(leaked), `应复现路径漏网: ${leaked}`);
+    assert.equal(res.text.includes(leaked), false, `路径漏网: ${leaked}`);
   }
+  assert.match(res.text, /\[LOCAL_PATH\]/);
 });
 
-test('[BUG-REPRO] 恶意 SYSTEM_MESSAGE 注入随 git 提交/事件标签进入 brief 包', async () => {
+test('修复回归：恶意 SYSTEM_MESSAGE 注入从事件标签中剥离，不进 brief 包', async () => {
   const { buildDraftBrief } = await import('../src/core/brief.mjs');
   const root = makeTempRoot();
   try {
@@ -362,26 +368,26 @@ test('[BUG-REPRO] 恶意 SYSTEM_MESSAGE 注入随 git 提交/事件标签进入 
       maxBytes: 8192,
       nowMs: Date.now(),
     });
-    assert.ok(
+    assert.equal(
       r.evidence.some((e) => /<SYSTEM_MESSAGE>/.test(e.label)),
-      '应复现注入块原样进入 brief 证据'
+      false,
+      '注入块不得进入 brief 证据'
     );
+    assert.ok(r.evidence.some((e) => e.label === '修复导入超时'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('[BUG-REPRO] 本地账本损坏时 brief 直接抛错而非降级为 gaps', async () => {
+test('修复回归：本地账本损坏时 brief 优雅降级为数据缺口，不抛错', async () => {
   const { buildDraftBrief } = await import('../src/core/brief.mjs');
   const root = makeTempRoot();
   try {
     initBook({ bookId: 'work', dataRoot: root });
     const dbPath = path.join(root, 'books', 'work', 'ledger.sqlite3');
     fs.writeFileSync(dbPath, 'CORRUPT NOT SQLITE');
-    assert.throws(
-      () => buildDraftBrief({ bookId: 'work', dataRoot: root, runScan: false, nowMs: Date.now() }),
-      /file is not a database/
-    );
+    const r = buildDraftBrief({ bookId: 'work', dataRoot: root, runScan: false, nowMs: Date.now() });
+    assert.ok(r.gaps.some((g) => g.code === 'LEDGER_UNREADABLE'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
