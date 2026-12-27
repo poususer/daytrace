@@ -22,6 +22,13 @@ function redactMaybeWrappedJwt(match, token) {
   return JWT_COMPACT_RE.test(compact) ? '[REDACTED:JWT]' : match;
 }
 
+function redactBasicAuth(match, token) {
+  if (!token) return match;
+  // 纯全小写英文单词（如 "authentication"）不误杀；真实 Base64 凭据至少 8 字符且含大写/数字/+/=/或长度>=16
+  if (/^[a-z]{1,15}$/.test(token)) return match;
+  return 'Authorization: Basic [REDACTED:CRED]';
+}
+
 const INLINE_REDACT_PATTERNS = [
   { name: 'openai_key', re: /\bsk-([A-Za-z0-9_-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9_-]+)*)/g, replacer: secretMaskIfLong('[REDACTED:KEY]', 20) },
   { name: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_([A-Za-z0-9]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9]+)*)/g, replacer: secretMaskIfLong('[REDACTED:TOKEN]', 20) },
@@ -30,9 +37,9 @@ const INLINE_REDACT_PATTERNS = [
   { name: 'aws_key', re: /\bAKIA[0-9A-Z]{16}\b/g, mask: '[REDACTED:KEY]' },
   { name: 'aws_secret', re: /\bAWS_SECRET_ACCESS_KEY[ \t]*=[ \t]*([A-Za-z0-9/+=]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9/+=]+)*)/gi, replacer: secretMaskIfLong('AWS_SECRET_ACCESS_KEY=[REDACTED:KEY]', 20) },
   { name: 'google_key', re: /\bAIza[0-9A-Za-z_-]{35,}\b/g, mask: '[REDACTED:KEY]' },
-  { name: 'bearer_token', re: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9._~+/=-]+)*)/gi, replacer: secretMaskIfLong('Bearer [REDACTED:TOKEN]', 20) },
+  { name: 'bearer_token', re: /\bBearer\s+([A-Za-z0-9._~+/=-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9._~+/=-]+)*)/gi, replacer: secretMaskIfLong('Bearer [REDACTED:TOKEN]', 20) },
   { name: 'jwt', re: /\b(eyJ[A-Za-z0-9_.-]+(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9_.-]+)*)/g, replacer: redactMaybeWrappedJwt },
-  { name: 'basic_auth', re: /\bAuthorization\s*:\s*Basic[ \t]+[A-Za-z0-9+/=]{6,}/gi, mask: 'Authorization: Basic [REDACTED:CRED]' },
+  { name: 'basic_auth', re: /\bAuthorization\s*:\s*Basic[ \t]+([A-Za-z0-9+/=]{8,})/gi, replacer: redactBasicAuth },
   { name: 'cookie_session', re: /\bCookie\s*:\s*[A-Za-z0-9_-]+\s*=\s*[A-Za-z0-9._~%+-]{6,}/gi, mask: 'Cookie: [REDACTED:COOKIE]' },
   { name: 'url_creds', re: /([a-z][a-z0-9+.-]*:\/\/)([^:@\s/]+):([^@\s/]+)@/gi, mask: '$1[REDACTED:CRED]@' },
   { name: 'email', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, mask: '[REDACTED:EMAIL]' },
@@ -42,7 +49,7 @@ const INLINE_REDACT_PATTERNS = [
 const PRIVATE_IP_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b/g;
 
 const PATH_START_RE =
-  /(?:file:\/\/\/?[^\s"'`<>|;,)）\]}]+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|(?<![\\\/A-Za-z0-9_])\\\\[^\s\\/"'`<>|]+[\\/]|(?<![A-Za-z0-9_:/\\])\/\/(?!(?:TODO|FIXME|NOTE|HACK|XXX|BUG)\b)[A-Za-z0-9._-]+\/[A-Za-z0-9._-]|(?<![A-Za-z0-9_:/\\])%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?<![A-Za-z0-9_\\/])(?:\.\.[\\/])+|(?<![A-Za-z0-9_:/\\])~[\\/]|(?<![A-Za-z0-9_:/\\])\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/g;
+  /(?:file:\/\/\/?[^\s"'`<>|;,)）\]}]+|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|(?<![\\\/A-Za-z0-9_])\\\\[^\s\\/"'`<>|]+[\\/]|(?<![A-Za-z0-9_:/\\])\/\/(?!(?:[Tt][Oo][Dd][Oo]|[Ff][Ii][Xx][Mm][Ee]|[Nn][Oo][Tt][Ee]|[Hh][Aa][Cc][Kk]|[Xx][Xx][Xx]|[Bb][Uu][Gg])(?=[\/:\s]|$))[^\s\/"'`<>|]+\/[^\s\/"'`<>|]|(?<![A-Za-z0-9_:/\\])%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?<![A-Za-z0-9_\\/])(?:\.\.[\\/])+|(?<![A-Za-z0-9_:/\\])~[\\/]|(?<![A-Za-z0-9_:/\\])\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/g;
 
 const PATH_STOP_CHAR_RE = /[\r\n"'`<>|。：、【】]/;
 const FILE_EXT_RE = /\.[A-Za-z0-9]{1,8}$/;
@@ -53,7 +60,7 @@ const ASCII_PROSE_STOP_WORDS = new Set([
 ]);
 
 function looksLikePathStart(str) {
-  return /^(?:file:\/\/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|\/\/(?!(?:TODO|FIXME|NOTE|HACK|XXX|BUG)\b)[A-Za-z0-9._-]+\/[A-Za-z0-9._-]|%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?:\.\.[\\/])+|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/.test(
+  return /^(?:file:\/\/|(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?!\/)|\\\\[^\s\\/"'`<>|]+[\\/]|\/\/(?!(?:[Tt][Oo][Dd][Oo]|[Ff][Ii][Xx][Mm][Ee]|[Nn][Oo][Tt][Ee]|[Hh][Aa][Cc][Kk]|[Xx][Xx][Xx]|[Bb][Uu][Gg])(?=[\/:\s]|$))[^\s\/"'`<>|]+\/[^\s\/"'`<>|]|%[A-Za-z_][A-Za-z0-9_]*%[\\/]|(?:\.\.[\\/])+|~[\\/]|\/(?:Users|home|root|mnt|opt|var|srv|etc|private|tmp|data|workspace)\/)/.test(
     str
   );
 }
@@ -206,7 +213,7 @@ export function stripUnsafeChars(text) {
     .trim();
 }
 
-const INJECTION_BLOCK_TAG_RE = /<(\/?)(SYSTEM_MESSAGE|ADDITIONAL_METADATA)(?:[\s/][^>]*)?>/gi;
+const INJECTION_BLOCK_TAG_RE = /<(\/?)(SYSTEM_MESSAGE|ADDITIONAL_METADATA)(?:[\s/][^<>]{0,256})?>/gi;
 
 function stripTaggedBlocksLinear(text) {
   INJECTION_BLOCK_TAG_RE.lastIndex = 0;
@@ -241,7 +248,7 @@ function stripTaggedBlocksLinear(text) {
 export function stripPromptInjection(text) {
   if (typeof text !== 'string') return '';
   return stripTaggedBlocksLinear(text)
-    .replace(/<\/?[A-Z][A-Z0-9_]{2,}(?:[\s/][^>]*)?>/g, ' ');
+    .replace(/<\/?[A-Z][A-Z0-9_]{2,}(?:[\s/][^<>]{0,256})?>/g, ' ');
 }
 
 export function containsHighRiskSecret(text) {
