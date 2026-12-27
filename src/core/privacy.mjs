@@ -213,7 +213,7 @@ export function stripUnsafeChars(text) {
     .trim();
 }
 
-const INJECTION_BLOCK_TAG_RE = /<(\/?)(SYSTEM_MESSAGE|ADDITIONAL_METADATA)(?:[\s/][^<>]{0,256})?>/gi;
+const INJECTION_BLOCK_TAG_RE = /<(\/?)(SYSTEM_MESSAGE|ADDITIONAL_METADATA)(?:[\s/][^<>]*)?>/gi;
 
 function stripTaggedBlocksLinear(text) {
   INJECTION_BLOCK_TAG_RE.lastIndex = 0;
@@ -248,7 +248,7 @@ function stripTaggedBlocksLinear(text) {
 export function stripPromptInjection(text) {
   if (typeof text !== 'string') return '';
   return stripTaggedBlocksLinear(text)
-    .replace(/<\/?[A-Z][A-Z0-9_]{2,}(?:[\s/][^<>]{0,256})?>/g, ' ');
+    .replace(/<\/?[A-Z][A-Z0-9_]{2,}(?:[\s/][^<>]*)?>/g, ' ');
 }
 
 export function containsHighRiskSecret(text) {
