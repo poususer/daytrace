@@ -50,6 +50,13 @@ export function defaultBookConfig(bookId = 'work') {
       redactPatterns: [],
       redactPrivateIps: true,
     },
+    company: {
+      repoAllowlist: [],
+      defaultTemplate: 'standard-3part',
+    },
+    archive: {
+      root: null,
+    },
     projectAliases: {},
   };
 }
@@ -57,13 +64,24 @@ export function defaultBookConfig(bookId = 'work') {
 export function readSettings(dataRoot = getDataRoot()) {
   const p = getSettingsPath(dataRoot);
   if (!fs.existsSync(p)) {
-    return { version: 1, defaultBook: 'work', books: [] };
+    return { version: 1, defaultBook: 'work', books: [], safeMode: false };
   }
+  let parsed;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch {
-    return { version: 1, defaultBook: 'work', books: [] };
+    parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (err) {
+    throw new Error(`Settings file "${p}" is unreadable or invalid JSON (failing closed): ${err.message}`);
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Settings file "${p}" must be a JSON object.`);
+  }
+  return {
+    version: 1,
+    defaultBook: 'work',
+    books: [],
+    safeMode: false,
+    ...parsed,
+  };
 }
 
 export function writeSettings(settings, dataRoot = getDataRoot()) {
@@ -93,6 +111,8 @@ export function readBookConfig(bookId = 'work', dataRoot = getDataRoot()) {
     git: { ...base.git, ...(user.git || {}) },
     adapters: { ...base.adapters, ...(user.adapters || {}) },
     privacy: { ...base.privacy, ...(user.privacy || {}) },
+    company: { ...base.company, ...(user.company || {}) },
+    archive: { ...base.archive, ...(user.archive || {}) },
     projectAliases: { ...base.projectAliases, ...(user.projectAliases || {}) },
   };
 }
@@ -996,18 +1016,26 @@ export class Ledger {
       const prevRev = this.db.prepare(`SELECT * FROM fact_revisions WHERE id = ?`).get(fact.current_rev_id);
       if (!prevRev) throw new Error(`Current revision missing for fact: ${factId}`);
 
+      if (prevRev.retracted && !patch.retract) {
+        throw new Error(
+          `Fact ${factId} is retracted and cannot be resurrected by an ordinary correction. Record a new explicit note instead.`
+        );
+      }
+
       const now = Date.now();
       const newRevId = newId('rev');
       const nextRevNo = prevRev.rev_no + 1;
       const effectiveDay = patch.effectiveDay || prevRev.effective_day;
       const visibility = patch.visibility || fact.visibility;
       const retracted = patch.retract ? 1 : 0;
+      const sourceType =
+        !retracted && patch.sourceType === 'manual_accept_v1' ? 'manual_accept_v1' : 'corrected';
 
       this.db
         .prepare(
           `INSERT INTO fact_revisions
             (id, fact_id, rev_no, parent_rev_id, effective_day, recorded_at, stage, summary, qualifier, next_step, personal_note, source_type, evidence_obs_ids_json, retracted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'corrected', ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           newRevId,
@@ -1021,6 +1049,7 @@ export class Ledger {
           patch.qualifier !== undefined ? patch.qualifier : prevRev.qualifier,
           patch.nextStep !== undefined ? patch.nextStep : prevRev.next_step,
           patch.personalNote !== undefined ? patch.personalNote : prevRev.personal_note,
+          sourceType,
           prevRev.evidence_obs_ids_json,
           retracted
         );

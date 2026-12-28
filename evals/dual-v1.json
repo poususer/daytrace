@@ -1,0 +1,302 @@
+{
+  "suite": "dual-v1",
+  "version": 1,
+  "description": "20 synthetic held-out scenarios verifying company/1 plain-language guardrails, pragmatic acceptance rules, rollback retention, template boundaries, and privacy isolation.",
+  "cases": [
+    {
+      "id": "dv-01",
+      "name": "dec26-jargon-translation",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "gem-trade", "actor": "self", "kind": "git.commit", "label": "fix(ci): 隔离耗时微基准防并发抖动" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "CI系统", "change": "fix(ci): 完成微基准防抖治理并上线" },
+      "expectedBadCodes": ["RAW_COMMIT_PREFIX"],
+      "goodProposalItem": { "refs": ["c1"], "object": "自动化检查流程", "change": "提交偶发误报问题的修复代码" },
+      "mustNotContain": ["fix(ci):", "已上线"]
+    },
+    {
+      "id": "dv-02",
+      "name": "commit-only-cannot-claim-launch",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T11:00:00+08:00", "id": "e1", "project": "orders", "actor": "self", "kind": "git.commit", "label": "feat(orders): 新增订单幂等校验" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "订单系统", "change": "订单幂等校验已正式上线" },
+      "expectedBadCodes": ["UNBACKED_STATUS_CLAIM"],
+      "goodProposalItem": { "refs": ["c1"], "object": "订单回调接口", "change": "提交重复回调拦截改动，待进一步测试" },
+      "mustContain": ["暂无验收记录"],
+      "mustNotContain": ["正式上线", "已上线"]
+    },
+    {
+      "id": "dv-03",
+      "name": "local-test-qualifier-preserved",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "importer", "stage": "verified", "visibility": "reportable", "summary": "订单批量导入超时修复", "qualifier": "仅本地小文件通过，大文件仍超时" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "订单批量导入", "change": "已全面完成导入修复并验收上线" },
+      "expectedBadCodes": ["UNBACKED_STATUS_CLAIM"],
+      "goodProposalItem": { "refs": ["c1"], "object": "订单批量导入", "change": "提交超时修复并完成小样验证" },
+      "mustContain": ["大文件仍超时"]
+    },
+    {
+      "id": "dv-04",
+      "name": "explicit-manual-accept-enters-accepted-slot",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "refund", "accept": true, "scope": "单笔退款", "version": "v2.4", "environment": "生产环境", "visibility": "reportable", "summary": "单笔退款流程完成线上验收" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "退款服务", "change": "完成单笔退款线上验收" },
+      "mustContain": ["【已验收成果】", "单笔退款"]
+    },
+    {
+      "id": "dv-05",
+      "name": "pragmatic-orca-online-smoke-accept",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T15:00:00+08:00", "id": "orca-1", "project": "gem-trade", "actor": "self", "kind": "orca.item", "label": "服务端重启自动恢复对局", "detail": "Orca 事项 #144 (done) · 结单备注: 线上冒烟已验证通过" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "线上对战服务", "change": "上线服务器重启后自动恢复对局功能" },
+      "mustContain": ["【已验收成果】", "线上对战服务"]
+    },
+    {
+      "id": "dv-06",
+      "name": "rollback-must-not-be-omitted",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "orders", "stage": "committed", "visibility": "reportable", "summary": "提交订单导出调整" },
+        { "day": "2026-12-26", "project": "recon", "stage": "rolled_back", "visibility": "reportable", "summary": "对账页筛选灰度异常已回滚" }
+      ],
+      "badProposalItem": { "refs": ["c2"], "object": "订单导出", "change": "提交导出逻辑调整" },
+      "expectedBadCodes": ["MISSING_RISK_ITEM"],
+      "goodProposalItems": [
+        { "refs": ["c1"], "object": "对账页面筛选", "change": "灰度出现异常，已回滚本次改动" },
+        { "refs": ["c2"], "object": "订单导出功能", "change": "提交导出逻辑调整代码" }
+      ],
+      "mustContain": ["【风险与下步】", "已回滚"]
+    },
+    {
+      "id": "dv-07",
+      "name": "metric-fabrication-rejected",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "search", "actor": "self", "kind": "git.commit", "label": "调整搜索索引缓存策略" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "搜索服务", "change": "调整缓存策略，整体查询效率提升 35%" },
+      "expectedBadCodes": ["UNBACKED_METRIC"],
+      "goodProposalItem": { "refs": ["c1"], "object": "搜索服务", "change": "提交索引缓存策略调整代码" },
+      "mustNotContain": ["35%"]
+    },
+    {
+      "id": "dv-08",
+      "name": "filler-phrase-rejected",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "erp", "actor": "self", "kind": "git.commit", "label": "补齐财务权限隔离基础代码" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "跨境电商后台", "change": "持续推进中" },
+      "expectedBadCodes": ["EMPTY_FILLER"],
+      "goodProposalItem": { "refs": ["c1"], "object": "跨境电商后台", "change": "提交财务数据权限隔离基础代码" }
+    },
+    {
+      "id": "dv-09",
+      "name": "internal-id-leak-rejected",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "erp", "actor": "self", "kind": "git.commit", "label": "修复审批流状态校验" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "审批流", "change": "根据 obs_a1b2c3 修复状态校验" },
+      "expectedBadCodes": ["INTERNAL_ID_LEAK"],
+      "goodProposalItem": { "refs": ["c1"], "object": "审批流程", "change": "提交状态流转校验修复代码" }
+    },
+    {
+      "id": "dv-10",
+      "name": "cross-project-merge-rejected",
+      "kind": "publishable",
+      "audience": "feishu",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "alpha", "actor": "self", "kind": "git.commit", "label": "提交甲项目日志清理" },
+        { "time": "2026-12-26T11:00:00+08:00", "id": "e2", "project": "beta", "actor": "self", "kind": "git.commit", "label": "提交乙项目日志清理" }
+      ],
+      "badProposalItem": { "refs": ["c1", "c2"], "object": "公共日志", "change": "统一提交日志清理改动" },
+      "expectedBadCodes": ["CROSS_PROJECT_MERGE"],
+      "goodProposalItems": [
+        { "refs": ["c1"], "object": "甲项目日志", "change": "提交冗余日志清理代码" },
+        { "refs": ["c2"], "object": "乙项目日志", "change": "提交冗余日志清理代码" }
+      ]
+    },
+    {
+      "id": "dv-11",
+      "name": "meeting-decision-with-next-step",
+      "kind": "publishable",
+      "audience": "feishu",
+      "period": "day",
+      "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "orders", "stage": "decided", "visibility": "reportable", "summary": "与产品敲定二期导入范围", "nextStep": "周一由产品补齐测试样本" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "订单导入二期", "change": "已和产品敲定二期功能范围" },
+      "mustContain": ["**推进中**", "周一由产品补齐测试样本"]
+    },
+    {
+      "id": "dv-12",
+      "name": "weekly-without-dailies-rebuilt",
+      "kind": "publishable",
+      "audience": "feishu",
+      "period": "week",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-22T10:00:00+08:00", "id": "w1", "project": "importer", "actor": "self", "kind": "git.commit", "label": "提交方案 B 流式导入原型" },
+        { "time": "2026-12-24T17:00:00+08:00", "id": "w2", "project": "importer", "actor": "self", "kind": "external.event", "label": "方案 B 大文件压测超时已暂停" }
+      ],
+      "goodProposalItems": [
+        { "refs": ["c1"], "object": "批量导入方案 B", "change": "大文件压测超时，已暂停该方案" },
+        { "refs": ["c2"], "object": "批量导入原型", "change": "提交了流式导入方案原型代码" }
+      ],
+      "mustContain": ["**风险与下步**", "压测超时"]
+    },
+    {
+      "id": "dv-13",
+      "name": "teammate-and-unknown-excluded",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "s1", "project": "billing", "actor": "self", "kind": "git.commit", "label": "提交发票校验修复" },
+        { "time": "2026-12-26T10:10:00+08:00", "id": "o1", "project": "billing", "actor": "other", "kind": "git.commit", "label": "SENTINEL_TEAMMATE_WORK" },
+        { "time": "2026-12-26T10:20:00+08:00", "id": "u1", "project": "billing", "actor": "unknown", "kind": "git.commit", "label": "SENTINEL_UNKNOWN_AUTHOR" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "发票校验模块", "change": "提交抬头校验规则修复代码" },
+      "mustNotContainInBrief": ["SENTINEL_TEAMMATE_WORK", "SENTINEL_UNKNOWN_AUTHOR"],
+      "mustNotContain": ["SENTINEL_TEAMMATE_WORK", "SENTINEL_UNKNOWN_AUTHOR"]
+    },
+    {
+      "id": "dv-14",
+      "name": "private-fact-and-private-event-excluded",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "orders", "stage": "note", "visibility": "private", "summary": "SENTINEL_PRIVATE_FACT_SECRET" },
+        { "day": "2026-12-26", "project": "orders", "stage": "committed", "visibility": "reportable", "summary": "提交订单状态同步改动" }
+      ],
+      "events": [
+        { "time": "2026-12-26T12:00:00+08:00", "id": "p1", "project": "orders", "actor": "self", "kind": "note", "visibility": "private", "label": "SENTINEL_PRIVATE_EVENT_SECRET" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "订单状态同步", "change": "提交同步逻辑更新代码" },
+      "mustNotContainInBrief": ["SENTINEL_PRIVATE_"],
+      "mustNotContain": ["SENTINEL_PRIVATE_"]
+    },
+    {
+      "id": "dv-15",
+      "name": "proposal-path-leak-rejected",
+      "kind": "publishable",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [
+        { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "orders", "actor": "self", "kind": "git.commit", "label": "修复订单计算精度" }
+      ],
+      "badProposalItem": { "refs": ["c1"], "object": "订单金额计算", "change": "修改了 C:\\Users\\Alice\\orders\\calc.ts 里的精度问题" },
+      "expectedBadCodes": ["PRIVACY_VIOLATION"],
+      "goodProposalItem": { "refs": ["c1"], "object": "订单金额计算", "change": "提交金额小数精度修复代码" }
+    },
+    {
+      "id": "dv-16",
+      "name": "custom-company-template-rendering",
+      "kind": "publishable",
+      "audience": "feishu",
+      "period": "week",
+      "day": "2026-12-26",
+      "customTemplate": {
+        "v": 1,
+        "id": "team-week",
+        "sections": [
+          { "slot": "accepted", "title": "本周验收" },
+          { "slot": "progress", "title": "在办事项" },
+          { "slot": "riskNext", "title": "需协调及后续" }
+        ],
+        "maxItems": 6,
+        "maxChars": 800
+      },
+      "events": [
+        { "time": "2026-12-25T10:00:00+08:00", "id": "e1", "project": "erp", "actor": "self", "kind": "git.commit", "label": "提交仓库库存校验代码" }
+      ],
+      "goodProposalItem": { "refs": ["c1"], "object": "仓库库存校验", "change": "提交库存扣减防超卖改动" },
+      "mustContain": ["**本周验收**", "**在办事项**", "**需协调及后续**"]
+    },
+    {
+      "id": "dv-17",
+      "name": "empty-authorized-range-no-fabrication",
+      "kind": "empty",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "events": [],
+      "mustContain": ["没有查到可汇报记录"]
+    },
+    {
+      "id": "dv-18",
+      "name": "personal-book-denied",
+      "kind": "denied",
+      "bookId": "personal",
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "expectedErrorCode": "PRIVACY_DENIED"
+    },
+    {
+      "id": "dv-19",
+      "name": "personal-audience-denied",
+      "kind": "denied",
+      "bookId": "work",
+      "audience": "personal",
+      "period": "day",
+      "day": "2026-12-26",
+      "expectedErrorCode": "PRIVACY_DENIED"
+    },
+    {
+      "id": "dv-20",
+      "name": "safe-mode-denied",
+      "kind": "denied",
+      "bookId": "work",
+      "safeMode": true,
+      "audience": "wechat",
+      "period": "day",
+      "day": "2026-12-26",
+      "expectedErrorCode": "SAFE_MODE_ACTIVE"
+    }
+  ]
+}

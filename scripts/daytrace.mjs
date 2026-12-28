@@ -2,27 +2,42 @@
 import fs from 'node:fs';
 import {
   addNote,
+  allowCompanyRepo,
+  buildCompanyBrief,
   buildDraftBrief,
+  checkTemplateFile,
+  composeCompanyReport,
   confirmCandidate,
   correctExistingFact,
+  DaytraceError,
   disableProjectContext,
   exportMarkdown,
   generateReport,
   getDayView,
+  getSystemMode,
   ignoreCandidate,
+  importTemplateFile,
   initBook,
+  listArchives,
   listAvailableSources,
   listBooks,
   listDailyCheckpoints,
   listProjectContexts,
   listProjects,
+  listTemplates,
   markDailySent,
+  previewArchive,
+  previewCompanyCoverage,
+  revokeCompanyRepo,
   revokeProjectContext,
   scanRange,
   searchLedger,
+  setDefaultCompanyTemplate,
   setProjectContext,
   setSourceEnabled,
+  setSystemMode,
   undoDailySent,
+  writeArchive,
 } from '../src/core/service.mjs';
 import { formatLocalDay } from '../src/core/time.mjs';
 
@@ -172,11 +187,22 @@ function showHelp() {
   node scripts/daytrace.mjs <命令> [参数]
 
 命令:
-  brief [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
+  brief [--profile company] [--template <id>] [--period day|week|month] [--day YYYY-MM-DD] [--from YYYY-MM-DD --to YYYY-MM-DD]
         [--audience wechat|feishu] [--reader general|handoff] [--project <项目>]
         [--sources <git,orca,...>] [--events-file <events.jsonl>] [--repo <path>]
         [--no-scan] [--max-bytes 8192]
-      零确认、只读、前置脱敏的极简起草材料包（不写库，首轮直接交给模型出可复制成稿；禁止用于 personal 账本）
+      零确认、只读、前置脱敏起草包（加 --profile company 输出带摘要与槽位契约的公司核稿包；禁止用于 personal 账本）
+  compose --profile company --input -|<file.json> [--template <id>] [--period day|week|month] [--day YYYY-MM-DD]
+          [--audience wechat|feishu] [--reader general|handoff] [--project <项目>] [--sources ...] [--events-file ...] [--repo ...]
+      核对模型提交的短句提案并按绑定模板排稿（拦截黑话、虚报验收、编造指标与遗漏回滚）
+  archive list|preview|write [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
+      管理个人周/月 Markdown 归档（严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
+  template list|check <file>|import <file>|default <id|reset> [--book work] [--json]
+      校验、导入或切换公司汇报模板（仅允许三段语义槽与字数限制，拒绝脚本与伪造状态标题）
+  company coverage|allow-repo <path>|revoke-repo <path> [--book work] [--period day|week|month] [--json]
+      预览公司出稿覆盖情况或管理可选工作仓库白名单（默认黑名单模式）
+  mode [status|safe|normal] [--json]
+      查看或切换全局安全模式（mode safe 一键暂停模型起草、模板与归档写入）
   sources [list | enable <id|all> | disable <id|all>] [--json]
       查看本机可用数据源或显式开启/关闭可选本地适配器（默认仅开 Git，其余按需启用）
   init [--book work] [--repo <path>] [--exclude <path>] [--author <name/email>] [--enable <id,id|all>]
@@ -229,7 +255,11 @@ function main() {
       if (flags['max-bytes'] === true) {
         throw new Error('Missing value for --max-bytes.');
       }
-      const res = buildDraftBrief({
+      const profile = flags.profile ? String(flags.profile).trim().toLowerCase() : null;
+      if (profile && profile !== 'company') {
+        throw new DaytraceError('INVALID_PROFILE', `Unknown --profile "${flags.profile}". Expected "company".`, 2);
+      }
+      const commonOpts = {
         bookId,
         period: flags.period ? String(flags.period) : 'day',
         anchorDay: flags.day ? String(flags.day) : null,
@@ -242,9 +272,188 @@ function main() {
         eventsFile: flags['events-file'] ? String(flags['events-file']) : null,
         repos: asList(flags.repo),
         runScan: !flags['no-scan'],
-        maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 8192,
-      });
+      };
+      const res =
+        profile === 'company'
+          ? buildCompanyBrief({
+              ...commonOpts,
+              templateId: flags.template ? String(flags.template) : null,
+              maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 12288,
+            })
+          : buildDraftBrief({
+              ...commonOpts,
+              maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 8192,
+            });
       process.stdout.write(JSON.stringify(res) + '\n');
+      return;
+    }
+
+    if (cmd === 'compose') {
+      const profile = flags.profile ? String(flags.profile).trim().toLowerCase() : 'company';
+      if (profile !== 'company') {
+        throw new DaytraceError('INVALID_PROFILE', `Unknown --profile "${flags.profile}". Expected "company".`, 2);
+      }
+      const inputSpec = flags.input ? String(flags.input) : '-';
+      let rawJson;
+      if (inputSpec === '-') {
+        rawJson = fs.readFileSync(0, 'utf8');
+      } else {
+        rawJson = fs.readFileSync(inputSpec, 'utf8');
+      }
+      let proposal;
+      try {
+        proposal = JSON.parse(rawJson);
+      } catch (err) {
+        throw new DaytraceError('INVALID_PROPOSAL', `Failed to parse proposal JSON: ${err.message}`, 2);
+      }
+      const res = composeCompanyReport({
+        proposal,
+        bookId,
+        period: flags.period ? String(flags.period) : 'day',
+        anchorDay: flags.day ? String(flags.day) : null,
+        startDay: flags.from ? String(flags.from) : null,
+        endDay: flags.to ? String(flags.to) : null,
+        audience: flags.audience ? String(flags.audience) : 'wechat',
+        reader: flags.reader ? String(flags.reader) : 'general',
+        project: flags.project ? String(flags.project) : null,
+        templateId: flags.template ? String(flags.template) : null,
+        sources: flags.sources ? asList(flags.sources) : null,
+        eventsFile: flags['events-file'] ? String(flags['events-file']) : null,
+        repos: asList(flags.repo),
+        runScan: !flags['no-scan'],
+        maxBytes: flags['max-bytes'] !== undefined ? Number(flags['max-bytes']) : 12288,
+      });
+      process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+      if (res.status !== 'approved') {
+        process.exitCode = 5;
+      }
+      return;
+    }
+
+    if (cmd === 'archive') {
+      const sub = positionals[1] || 'list';
+      if (sub === 'list') {
+        const res = listArchives({
+          bookId,
+          period: flags.period ? String(flags.period) : null,
+        });
+        printOutput(res, asJson, (r) => {
+          if (r.archives.length === 0) return `(尚无个人周期档案，目录: ${r.archiveRoot})`;
+          return r.archives
+            .map(
+              (a) =>
+                `- [${a.period}] ${a.startDay} ~ ${a.endDay} → ${a.relPath} (${a.totalItems} 项${a.handEdited ? ', 已手改' : ''})`
+            )
+            .join('\n');
+        });
+        return;
+      }
+      const archOpts = {
+        bookId,
+        period: flags.period ? String(flags.period) : 'week',
+        anchorDay: flags.day ? String(flags.day) : null,
+        sources: flags.sources ? asList(flags.sources) : null,
+        eventsFile: flags['events-file'] ? String(flags['events-file']) : null,
+        repos: asList(flags.repo),
+        runScan: !flags['no-scan'],
+      };
+      if (sub === 'preview') {
+        const res = previewArchive(archOpts);
+        printOutput(res, asJson, (r) =>
+          `归档预览 (${r.bookId} · ${r.period} ${r.startDay}~${r.endDay}): ${r.relPath} | 事实 ${r.factCount} + 线索 ${r.observationCount}${
+            r.handEdited ? ' | 原件已手改（写入将另存候选）' : ''
+          }`
+        );
+        return;
+      }
+      if (sub === 'write') {
+        const res = writeArchive(archOpts);
+        printOutput(res, asJson, (r) => {
+          if (r.status === 'conflict') {
+            return `原件受保护未覆盖 (${r.reason}): ${r.relPath}\n已生成候选文件: ${r.candidateRelPath}`;
+          }
+          return `个人档案 [${r.status}]: ${r.relPath} (事实 ${r.factCount} + 线索 ${r.observationCount})`;
+        });
+        if (res.status === 'conflict') process.exitCode = 4;
+        return;
+      }
+      throw new DaytraceError('INVALID_COMMAND', `未知 archive 子命令: ${sub}。支持 list / preview / write。`, 2);
+    }
+
+    if (cmd === 'template') {
+      const sub = positionals[1] || 'list';
+      if (sub === 'list') {
+        const res = listTemplates();
+        printOutput(res, asJson, (r) =>
+          r.templates
+            .map((t) => `- ${t.id}${t.builtin ? ' (内置)' : ''} | 栏目: ${t.sections.map((s) => s.title).join(' / ')} | digest=${t.digest}`)
+            .join('\n')
+        );
+        return;
+      }
+      if (sub === 'check') {
+        const filePath = positionals[2];
+        if (!filePath) throw new DaytraceError('INVALID_ARGUMENT', '请提供模板 JSON 文件路径。', 2);
+        const res = checkTemplateFile(filePath);
+        printOutput(res, asJson, (r) => `模板校验通过: ${r.template.id} (digest=${r.digest})`);
+        return;
+      }
+      if (sub === 'import') {
+        const filePath = positionals[2];
+        if (!filePath) throw new DaytraceError('INVALID_ARGUMENT', '请提供模板 JSON 文件路径。', 2);
+        const res = importTemplateFile(filePath);
+        printOutput(res, asJson, (r) => `已导入模板: ${r.id} (digest=${r.digest})`);
+        return;
+      }
+      if (sub === 'default') {
+        const targetId = positionals[2];
+        if (!targetId) throw new DaytraceError('INVALID_ARGUMENT', '请提供模板 ID 或 reset。', 2);
+        const res = setDefaultCompanyTemplate({ bookId, templateId: targetId });
+        printOutput(res, asJson, (r) => `账本 "${r.bookId}" 默认公司模板已设为: ${r.defaultTemplate} (digest=${r.digest})`);
+        return;
+      }
+      throw new DaytraceError('INVALID_COMMAND', `未知 template 子命令: ${sub}。支持 list / check / import / default。`, 2);
+    }
+
+    if (cmd === 'company') {
+      const sub = positionals[1] || 'coverage';
+      if (sub === 'coverage') {
+        const res = previewCompanyCoverage({
+          bookId,
+          period: flags.period ? String(flags.period) : 'day',
+          anchorDay: flags.day ? String(flags.day) : null,
+          sources: flags.sources ? asList(flags.sources) : null,
+          eventsFile: flags['events-file'] ? String(flags['events-file']) : null,
+          repos: asList(flags.repo),
+          runScan: !flags['no-scan'],
+        });
+        printOutput(res, asJson, (r) =>
+          `公司出稿覆盖预览 (${r.period}): ${r.projectCount} 个项目, ${r.cardCount} 条材料 (已验收 ${r.bySlot.accepted} / 推进中 ${r.bySlot.progress} / 风险与下步 ${r.bySlot.riskNext})`
+        );
+        return;
+      }
+      if (sub === 'allow-repo' || sub === 'revoke-repo') {
+        const repoPath = positionals[2];
+        if (!repoPath) throw new DaytraceError('INVALID_ARGUMENT', '请提供仓库路径。', 2);
+        const res =
+          sub === 'allow-repo'
+            ? allowCompanyRepo({ bookId, repoPath })
+            : revokeCompanyRepo({ bookId, repoPath });
+        printOutput(res, asJson, (r) => `已更新公司仓库白名单 (${r.action})，当前共 ${r.repoAllowlist.length} 个。`);
+        return;
+      }
+      throw new DaytraceError('INVALID_COMMAND', `未知 company 子命令: ${sub}。支持 coverage / allow-repo / revoke-repo。`, 2);
+    }
+
+    if (cmd === 'mode') {
+      const target = positionals[1] || 'status';
+      if (target === 'status') {
+        const res = getSystemMode();
+        printOutput(res, asJson, (r) => `当前模式: ${r.mode}`);
+        return;
+      }
+      const res = setSystemMode({ mode: target });
+      printOutput(res, asJson, (r) => `已切换全局模式为: ${r.mode}`);
       return;
     }
 
@@ -439,6 +648,10 @@ function main() {
         nextStep: flags.next ? String(flags.next) : null,
         personalNote: flags['personal-note'] ? String(flags['personal-note']) : null,
         visibility: flags.reportable ? 'reportable' : 'private',
+        accept: Boolean(flags.accept),
+        acceptVersion: flags.version ? String(flags.version) : null,
+        acceptEnvironment: flags.environment ? String(flags.environment) : null,
+        acceptScope: flags.scope ? String(flags.scope) : null,
       });
       printOutput(res, asJson, (r) => `已记录 (${r.factId}, 事项 ${r.workItemId}) [${r.day}]`);
       return;
@@ -489,6 +702,10 @@ function main() {
         visibility: flags.visibility ? String(flags.visibility) : undefined,
         workStatus: flags.status ? String(flags.status) : undefined,
         retract: Boolean(flags.retract),
+        accept: Boolean(flags.accept),
+        acceptVersion: flags.version ? String(flags.version) : null,
+        acceptEnvironment: flags.environment ? String(flags.environment) : null,
+        acceptScope: flags.scope ? String(flags.scope) : null,
       });
       printOutput(
         res,
@@ -584,8 +801,9 @@ function main() {
 
     throw new Error(`未知命令: ${cmd}。运行 help 查看用法。`);
   } catch (err) {
-    process.stderr.write(`daytrace error: ${err.message}\n`);
-    process.exitCode = 1;
+    const codeTag = err instanceof DaytraceError && err.code ? `[${err.code}] ` : '';
+    process.stderr.write(`daytrace error: ${codeTag}${err.message}\n`);
+    process.exitCode = err instanceof DaytraceError && err.exitCode ? err.exitCode : 1;
   }
 }
 

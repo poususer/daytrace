@@ -135,7 +135,7 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
   };
 }
 
-function collectReadOnlySources({
+export function collectReadOnlySources({
   cfg,
   startMs,
   endMs,
