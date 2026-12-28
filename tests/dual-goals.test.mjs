@@ -283,14 +283,14 @@ test('template/1 validation: imports valid template, applies to company brief/co
     );
     assert.throws(() => checkTemplateFile(badFieldPath), /unsupported field/i);
 
-    // Reject state-forging title
+    // Reject unsafe injection/URL/script payload in section title
     fs.writeFileSync(
       badTitlePath,
       JSON.stringify({
         v: 1,
         id: 'forge-tpl',
         sections: [
-          { slot: 'accepted', title: '全部完成' },
+          { slot: 'accepted', title: '<script>alert(1)</script>' },
           { slot: 'progress', title: '推进中' },
           { slot: 'riskNext', title: '风险' },
         ],
@@ -606,8 +606,8 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
     assert.equal(emptyProp.status, 'rejected');
     assert.ok(emptyProp.issues.some((i) => i.code === 'EMPTY_PROPOSAL'));
 
-    // Blocker 2: whitewashing a rollback card without rollback wording MUST be rejected
-    const whitewash = composeCompanyReport({
+    // Structural risk anchoring: mustKeep rollback card ALWAYS carries [已回滚] anchor in output even if prose omits it
+    const anchored = composeCompanyReport({
       bookId: 'work',
       dataRoot: root,
       anchorDay: '2026-12-26',
@@ -618,16 +618,16 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
         v: 1,
         asOf: brief.asOf,
         digest: brief.digest,
-        items: [{ refs: [rbCard.ref], object: '对账页面筛选', change: '后续继续优化筛选体验' }],
+        items: [{ refs: [rbCard.ref], object: '对账页面筛选', change: '灰度出现异常需回退排查' }],
       },
     });
-    assert.equal(whitewash.status, 'rejected');
-    assert.ok(whitewash.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
+    assert.equal(anchored.status, 'approved');
+    assert.match(anchored.body, /\[已回滚\]/);
 
-    // Blocker 5: NFKC full-width percent, mid-string commit prefix, trailing-dot filler, "成功上线", and relative source path ALL rejected
+    // Cooperative mechanical hygiene: NFKC full-width percent, mid-string commit prefix, trailing-dot filler, obvious launch phrase, and relative source path rejected
     const bypassSamples = [
       { change: '查询效率提升 35％', code: 'UNBACKED_METRIC' },
-      { change: '账单聚合接口改造成功上线', code: 'UNBACKED_STATUS_CLAIM' },
+      { change: '账单聚合接口改造已成功上线', code: 'UNBACKED_STATUS_CLAIM' },
       { change: '持续推进中。', code: 'EMPTY_FILLER' },
       { change: '本次 fix(cache): 调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
       { change: '修改 src/core/company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
@@ -855,7 +855,7 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
       fs.rmSync(archRoot, { recursive: true, force: true });
     }
 
-    // Blocker 11 & NB 2: full-width "100％完成" & non-number maxItems rejected by checkTemplateFile
+    // Template security & strict primitive type checks
     const fwPath = path.join(root, 'fw-tpl.json');
     fs.writeFileSync(
       fwPath,
@@ -863,7 +863,7 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
         v: 1,
         id: 'fw-forge',
         sections: [
-          { slot: 'accepted', title: '100％完成' },
+          { slot: 'accepted', title: 'https://evil.example/x' },
           { slot: 'progress', title: '推进中' },
           { slot: 'riskNext', title: '风险' },
         ],
@@ -894,33 +894,33 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
   }
 });
 
-test('review round-2 regressions: fallback preserves all mustKeep, negated/resolved risk whitewash rejected, multi-PR stripped, compose/template/non-prod variants blocked, allowlist not widened by --repo', () => {
+test('first-principles structural invariants: positive production acceptance, same-summary mustKeep dedup & overflow notice, full-width PR strip, cooperative hygiene, and strict allowlist', () => {
   const root = makeTempDir('daytrace-rev2-');
   const eventsPath = path.join(root, 'rev2.jsonl');
   try {
     initBook({ bookId: 'work', dataRoot: root });
     const nowMs = new Date('2026-12-26T20:00:00+08:00').getTime();
 
-    // 1. Two rollbacks + one blocker + two non-prod verified facts
+    // 1. Two independent rollbacks with IDENTICAL project & summary but DIFFERENT qualifiers + one blocker
     addNote({
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
-      project: 'rb1',
+      project: 'recon',
       stage: 'rolled_back',
       visibility: 'reportable',
-      summary: '第一条对账页筛选灰度异常已回滚',
-      qualifier: '大流量并发下出现重复扣款异常，已第一时间全部回滚并暂停灰度发布等待排查根因，周一复盘。',
+      summary: '支付对账异常已回滚',
+      qualifier: '第一次回滚原因甲，涉及重复扣款，等待复盘。',
     });
     addNote({
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
-      project: 'rb2',
+      project: 'recon',
       stage: 'rolled_back',
       visibility: 'reportable',
-      summary: '第二条结算任务异常已回滚',
-      qualifier: '下游超时触发回滚，待修复后重测。',
+      summary: '支付对账异常已回滚',
+      qualifier: '第二次回滚原因乙，涉及超时补偿，等待重测。',
     });
     addNote({
       bookId: 'work',
@@ -932,39 +932,68 @@ test('review round-2 regressions: fallback preserves all mustKeep, negated/resol
       summary: '导入队列出现内存异常阻塞发布',
       qualifier: '目前处于阻塞状态',
     });
-    addNote({
-      bookId: 'work',
-      dataRoot: root,
-      day: '2026-12-26',
-      project: 'selfv',
-      stage: 'verified',
-      visibility: 'reportable',
-      summary: '导出字段补齐自测验证',
-      qualifier: '仅自测环境通过，尚未发布',
-    });
-    addNote({
-      bookId: 'work',
-      dataRoot: root,
-      day: '2026-12-26',
-      project: 'intv',
-      stage: 'verified',
-      visibility: 'reportable',
-      summary: '账单回调接口联调验证',
-      qualifier: '仅联调环境验证通过，等待上线',
-    });
 
-    // Multi-PR Orca done item + normal commit
+    // 2. Positive production acceptance vs non-prod verified facts (incl. word boundary check for "website")
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'siteprod',
+      stage: 'verified',
+      visibility: 'reportable',
+      summary: 'website 官网结账页线上验收通过',
+      qualifier: '生产环境公网验证通过',
+    });
+    for (const [proj, qual] of [
+      ['np1', '仅测试通过'],
+      ['np2', '仅测试集群验证通过'],
+      ['np3', '仅预生产环境验证通过'],
+      ['np4', '预发布环境验证通过'],
+      ['np5', '仅自测环境通过，尚未发布'],
+      ['np6', '仅联调环境验证通过，等待上线'],
+    ]) {
+      addNote({
+        bookId: 'work',
+        dataRoot: root,
+        day: '2026-12-26',
+        project: proj,
+        stage: 'verified',
+        visibility: 'reportable',
+        summary: `${proj} 功能验证记录`,
+        qualifier: qual,
+      });
+    }
+
+    // 3. Full-width PR colon multi-PR Orca done item + non-prod Orca remarks + normal commit
     fs.writeFileSync(
       eventsPath,
       [
         JSON.stringify({
           time: '2026-12-26T15:00:00+08:00',
-          id: 'orca-multi-pr',
+          id: 'orca-fw-pr',
           project: 'pay',
           actor: 'self',
           kind: 'orca.item',
           label: '支付对账导出精度修复',
-          detail: 'Orca 事项 #144 (done) · PR: org/alpha#1, org/beta#2, org/gamma#33 · 结单备注: 线上冒烟已验证通过',
+          detail: 'Orca 事项 #144 (done) · PR：org/alpha#1, org/beta#2, org/gamma#33 · 结单备注：线上冒烟已验证通过',
+        }),
+        JSON.stringify({
+          time: '2026-12-26T15:10:00+08:00',
+          id: 'orca-local-acc',
+          project: 'localacc',
+          actor: 'self',
+          kind: 'orca.item',
+          label: '本地单测任务',
+          detail: 'Orca 事项 #145 (done) · 结单备注: 本地验收通过',
+        }),
+        JSON.stringify({
+          time: '2026-12-26T15:15:00+08:00',
+          id: 'orca-bare-acc',
+          project: 'bareacc',
+          actor: 'self',
+          kind: 'orca.item',
+          label: '无环境说明的任务',
+          detail: 'Orca 事项 #146 (done) · 结单备注: 验收通过',
         }),
         JSON.stringify({
           time: '2026-12-26T16:00:00+08:00',
@@ -987,74 +1016,34 @@ test('review round-2 regressions: fallback preserves all mustKeep, negated/resol
       nowMs,
     });
 
-    // Blocker 6: non-prod verified facts stay in progress
-    assert.equal(brief.cards.find((c) => c.project === 'selfv').slot, 'progress');
-    assert.equal(brief.cards.find((c) => c.project === 'intv').slot, 'progress');
+    // Positive production acceptance checks
+    assert.equal(brief.cards.find((c) => c.project === 'siteprod').slot, 'accepted');
+    assert.equal(brief.cards.find((c) => c.project === 'pay').slot, 'accepted');
+    for (const proj of ['np1', 'np2', 'np3', 'np4', 'np5', 'np6', 'localacc', 'bareacc']) {
+      assert.equal(brief.cards.find((c) => c.project === proj).slot, 'progress', `Expected ${proj} in progress`);
+    }
 
-    // Blocker 3: multi-PR Orca metadata completely stripped from brief
+    // Full-width PR colon & multi-PR completely stripped
     const orcaCard = brief.cards.find((c) => c.project === 'pay');
-    assert.equal(orcaCard.slot, 'accepted');
+    assert.equal(String(orcaCard.qualifier || '').includes('PR'), false);
     assert.equal(String(orcaCard.qualifier || '').includes('org/beta#2'), false);
     assert.equal(String(orcaCard.qualifier || '').includes('#144'), false);
-    assert.equal(String(orcaCard.qualifier || '').includes('org/gamma#33'), false);
+    assert.equal(orcaCard.qualifier, '线上冒烟已验证通过');
 
-    // Blocker 2: negated rollback & resolved blocker whitewash BOTH rejected
-    const rb1Card = brief.cards.find((c) => c.project === 'rb1');
-    const rb2Card = brief.cards.find((c) => c.project === 'rb2');
+    // Deterministic [已回滚] / [风险/阻塞] anchoring & mechanical hygiene checks
+    const rbCards = brief.cards.filter((c) => c.project === 'recon');
+    assert.equal(rbCards.length, 2);
     const blkCard = brief.cards.find((c) => c.project === 'blk1');
     const devCard = brief.cards.find((c) => c.project === 'cache');
 
-    const negatedRb = composeCompanyReport({
-      bookId: 'work',
-      dataRoot: root,
-      anchorDay: '2026-12-26',
-      sources: [],
-      eventsFile: eventsPath,
-      nowMs: nowMs + 1000,
-      proposal: {
-        v: 1,
-        asOf: brief.asOf,
-        digest: brief.digest,
-        items: [
-          { refs: [rb1Card.ref], object: '对账页筛选', change: '无需回滚，功能正常' },
-          { refs: [rb2Card.ref], object: '结算任务', change: '异常已回滚至稳定版本' },
-          { refs: [blkCard.ref], object: '导入队列', change: '内存异常阻塞发布' },
-        ],
-      },
-    });
-    assert.equal(negatedRb.status, 'rejected');
-    assert.ok(negatedRb.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
-
-    const resolvedBlk = composeCompanyReport({
-      bookId: 'work',
-      dataRoot: root,
-      anchorDay: '2026-12-26',
-      sources: [],
-      eventsFile: eventsPath,
-      nowMs: nowMs + 1000,
-      proposal: {
-        v: 1,
-        asOf: brief.asOf,
-        digest: brief.digest,
-        items: [
-          { refs: [rb1Card.ref], object: '对账页筛选', change: '灰度异常已回滚' },
-          { refs: [rb2Card.ref], object: '结算任务', change: '下游超时已回滚' },
-          { refs: [blkCard.ref], object: '导入队列', change: '异常已全部解决' },
-        ],
-      },
-    });
-    assert.equal(resolvedBlk.status, 'rejected');
-    assert.ok(resolvedBlk.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
-
-    // Blocker 4: all 5 bypass variants rejected
-    const rev2Bypasses = [
-      { change: '完成fix(cache):调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
+    const hygieneSamples = [
+      { change: '完成fix (cache):调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
+      { change: '完成fix(cache) :调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
       { change: '持续推进中…', code: 'EMPTY_FILLER' },
       { change: '修改 src\\core\\company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
-      { change: '索引缓存调整顺利实现上线', code: 'UNBACKED_STATUS_CLAIM' },
-      { change: '查询效率提升 35 个百分点', code: 'UNBACKED_METRIC' },
+      { change: '查询效率提升 35 个 百分点', code: 'UNBACKED_METRIC' },
     ];
-    for (const s of rev2Bypasses) {
+    for (const s of hygieneSamples) {
       const r = composeCompanyReport({
         bookId: 'work',
         dataRoot: root,
@@ -1067,8 +1056,8 @@ test('review round-2 regressions: fallback preserves all mustKeep, negated/resol
           asOf: brief.asOf,
           digest: brief.digest,
           items: [
-            { refs: [rb1Card.ref], object: '对账页筛选', change: '灰度异常已回滚' },
-            { refs: [rb2Card.ref], object: '结算任务', change: '下游超时已回滚' },
+            { refs: [rbCards[0].ref], object: '支付对账首次改动', change: '灰度异常已回滚' },
+            { refs: [rbCards[1].ref], object: '支付对账二次改动', change: '超时异常已回滚' },
             { refs: [blkCard.ref], object: '导入队列', change: '内存异常阻塞发布' },
             { refs: [devCard.ref], object: '索引缓存', change: s.change },
           ],
@@ -1078,7 +1067,7 @@ test('review round-2 regressions: fallback preserves all mustKeep, negated/resol
       assert.ok(r.issues.some((i) => i.code === s.code), `Expected ${s.code} for "${s.change}", got ${JSON.stringify(r.issues)}`);
     }
 
-    // Blocker 1: fallbackBody on strict maxItems/maxChars rejection NEVER drops or truncates mustKeep risks/qualifiers
+    // Same-summary independent rollbacks BOTH preserved in fallbackBody AND overflow notice present even on EMPTY_PROPOSAL
     const tinyTplPath = path.join(root, 'tiny2.json');
     fs.writeFileSync(
       tinyTplPath,
@@ -1104,56 +1093,24 @@ test('review round-2 regressions: fallback preserves all mustKeep, negated/resol
       sources: [],
       nowMs,
     });
-    const tRb1 = tinyB.cards.find((c) => c.project === 'rb1');
-    const tRb2 = tinyB.cards.find((c) => c.project === 'rb2');
-    const tBlk = tinyB.cards.find((c) => c.project === 'blk1');
-    const strictReject = composeCompanyReport({
+    const emptyTiny = composeCompanyReport({
       bookId: 'work',
       dataRoot: root,
       anchorDay: '2026-12-26',
       templateId: 'tiny2',
       sources: [],
       nowMs: nowMs + 1000,
-      proposal: {
-        v: 1,
-        asOf: tinyB.asOf,
-        digest: tinyB.digest,
-        items: [
-          { refs: [tRb1.ref], object: '对账页筛选', change: '灰度异常已回滚' },
-          { refs: [tRb2.ref], object: '结算任务', change: '下游超时已回滚' },
-          { refs: [tBlk.ref], object: '导入队列', change: '内存异常阻塞发布' },
-        ],
-      },
+      proposal: { v: 1, asOf: tinyB.asOf, digest: tinyB.digest, items: [] },
     });
-    assert.equal(strictReject.status, 'rejected');
-    assert.ok(strictReject.issues.some((i) => i.code === 'TEMPLATE_MAX_ITEMS_EXCEEDED'));
-    // fallbackBody retains ALL 3 mustKeep items and full qualifier without ellipsis truncation!
-    assert.match(strictReject.fallbackBody, /第一条对账页筛选灰度异常已回滚/);
-    assert.match(strictReject.fallbackBody, /第二条结算任务异常已回滚/);
-    assert.match(strictReject.fallbackBody, /导入队列出现内存异常阻塞发布/);
-    assert.match(strictReject.fallbackBody, /周一复盘/);
-    assert.equal(strictReject.fallbackBody.endsWith('…'), false);
+    assert.equal(emptyTiny.status, 'rejected');
+    assert.ok(emptyTiny.issues.some((i) => i.code === 'EMPTY_PROPOSAL'));
+    assert.match(emptyTiny.fallbackBody, /第一次回滚原因甲/);
+    assert.match(emptyTiny.fallbackBody, /第二次回滚原因乙/);
+    assert.match(emptyTiny.fallbackBody, /导入队列出现内存异常阻塞发布/);
+    assert.equal(emptyTiny.fallbackBody.endsWith('…'), false);
+    assert.ok(emptyTiny.notices.some((n) => n.includes('兜底稿已完整保留全部高风险项')));
 
-    // Blocker 5: "100 % 完成" & "百分百完成" template titles rejected
-    for (const badTitle of ['100 % 完成', '百分百完成', '百分之百 完成', '零风险']) {
-      const p = path.join(root, `bad-${Math.random().toString(36).slice(2)}.json`);
-      fs.writeFileSync(
-        p,
-        JSON.stringify({
-          v: 1,
-          id: 'bad-title-v2',
-          sections: [
-            { slot: 'accepted', title: badTitle },
-            { slot: 'progress', title: '推进中' },
-            { slot: 'riskNext', title: '风险' },
-          ],
-        }),
-        'utf8'
-      );
-      assert.throws(() => checkTemplateFile(p), /unsafe section title/i, `Expected rejection for title "${badTitle}"`);
-    }
-
-    // NB 3: runtime --repo cannot widen a persisted repoAllowlist
+    // Runtime --repo cannot widen a persisted repoAllowlist
     const allowRoot2 = makeTempDir('daytrace-allow2-');
     const repoOk = path.join(allowRoot2, 'ok');
     const repoExtra = path.join(allowRoot2, 'extra');

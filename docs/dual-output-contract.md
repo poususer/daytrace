@@ -13,16 +13,16 @@ Authoritative contract maintained by `daytrace` core CLI (`src/core/company.mjs`
 ## 1. `company/1`
 - **Brief (`brief --profile company`)**:
   - Output: `{ v: 1, kind: "company_brief", ruleVersion: "company/1", asOf, period, window, audience, reader, scopeRef, templateRef: { id, digest }, digest, cards: [{ ref, project, day, origin, sourceType, slot, maxStatus, mustKeep, summary, qualifier, nextStep }], coverage: { gaps, truncatedCards, excludedNonSelf, previousSessionCount }, capabilities }`.
-  - Slot rules: `riskNext` (rollbacks/blockers, `mustKeep: true`), `accepted` (`manual_accept_v1`, non-local `verified` fact, or Orca done item with explicit online acceptance notes), `progress` (commits, local tests, decisions, active work). Non-self actors and `git.dirty` are excluded.
+  - Slot rules (positive-evidence boundary): `riskNext` (rollbacks/blockers, `mustKeep: true`), `accepted` (`manual_accept_v1`, or `verified` fact / Orca done item with explicit positive online/production/public/device acceptance evidence and zero non-prod/negation markers), `progress` (commits, local/test/staging verifications, decisions, active work). Non-self actors and `git.dirty` are excluded.
 - **Compose (`compose --profile company --input -`)**:
   - Input: `{ v: 1, asOf, digest, items: [{ refs: string[], object: string, change: string }] }`.
-  - Re-validates `asOf` freshness (<=10 min, not future), exact `digest` equality, ref validity, same-project/compatible-slot merges, single-line lengths, absence of commit prefixes/internal IDs/paths/secrets/filler/unbacked status claims/unbacked metrics, and mandatory coverage of all `mustKeep` cards.
-  - Program deterministically attaches card qualifiers & next steps and renders final sections via bound template.
+  - **Hard structural & privacy invariants enforced in code**: `asOf` freshness (<=10 min, not future), exact `digest` equality, non-empty proposal on non-empty brief, ref validity, same-project/compatible-slot merges, single-line lengths, privacy/path/secret/internal-ID isolation, mandatory coverage of all `mustKeep` cards, and deterministic `[已回滚]` / `[风险/阻塞]` status anchoring + qualifier/next-step attachment (fallback never drops distinct `mustKeep` cards or truncates risks).
+  - **Cooperative mechanical hygiene (best-effort, intentionally NOT an adversarial Chinese NLP firewall)**: catches obvious raw commit prefixes, empty bare fillers, ungrounded Arabic numeric metrics, and obvious unaccepted launch phrases. Natural-language Chinese phrasing quality and semantic nuance are owned by `SKILL.md` instructions, human review, and evals.
   - Output: `{ status: "approved"|"rejected", body: string|null, fallbackBody?: string, notices: string[], issues: [{ index, code, message }], capabilities }`.
 
 ## 2. `template/1`
 - Schema: `{ v: 1, id: "^[a-z0-9][a-z0-9_-]{1,39}$", sections: [3 unique slots: accepted|progress|riskNext], maxItems: 1..20, maxChars: 120..4000 }`.
-- Unrecognized fields, duplicate or missing slots, multiline titles, URLs/paths/scripts, or state-forging titles (`全部完成`, `已全部上线`, etc.) fail closed with exit code `2`.
+- Unrecognized fields, duplicate or missing slots, non-integer limits, multiline titles, or unsafe injection/URL/path payloads (`<script`, `javascript:`, `http(s)://`, `file://`, drive paths, `{{`, `${`) fail closed with exit code `2`. User-owned Chinese section wording is not censored.
 
 ## 3. `archive/1`
 - Paths: `<archiveRoot>/<bookId>/weekly/<YYYY>/<startDay>_<endDay>.md` and `<archiveRoot>/<bookId>/monthly/<YYYY>/<YYYY-MM>.md`.

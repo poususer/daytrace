@@ -98,10 +98,29 @@ function assertNoSymlinkInChain(baseRoot, targetPath) {
   }
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === 'EPERM';
+  }
+}
+
 function acquireArchiveLock(lockPath) {
   ensurePrivateDir(path.dirname(lockPath));
   const token = crypto.randomUUID();
   const payload = JSON.stringify({ pid: process.pid, at: Date.now(), token }) + '\n';
+  const touch = () => {
+    try {
+      const now = new Date();
+      fs.utimesSync(lockPath, now, now);
+    } catch {
+      // ignore touch failure
+    }
+  };
   const release = () => {
     try {
       const cur = fs.readFileSync(lockPath, 'utf8');
@@ -114,18 +133,27 @@ function acquireArchiveLock(lockPath) {
   };
   try {
     fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    return release;
+    return { release, touch };
   } catch (err) {
     if (err && err.code === 'EEXIST') {
-      // Atomically claim stale lock (>2 minutes old) via rename before unlinking
+      // Atomically claim stale lock (>2 minutes old AND owner PID no longer alive) via rename before unlinking
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > 120 * 1000) {
+        let ownerAlive = false;
+        try {
+          const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+          if (existing && Number.isInteger(existing.pid)) {
+            ownerAlive = isPidAlive(existing.pid);
+          }
+        } catch {
+          ownerAlive = false;
+        }
+        if (Date.now() - st.mtimeMs > 120 * 1000 && !ownerAlive) {
           const stalePath = `${lockPath}.stale-${token}`;
           fs.renameSync(lockPath, stalePath);
           fs.rmSync(stalePath, { force: true });
           fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-          return release;
+          return { release, touch };
         }
       } catch {
         // Fall through to busy error
@@ -530,7 +558,7 @@ export function writeArchive({
     endDay: periodForLock.endDay,
   });
   const preLockPath = path.join(getArchiveStateDir(dataRoot), `${lockKey}.lock`);
-  const releaseLock = acquireArchiveLock(preLockPath);
+  const lock = acquireArchiveLock(preLockPath);
 
   try {
     // Build snapshot INSIDE lock so state & source reads stay consistent with file writes
@@ -545,6 +573,8 @@ export function writeArchive({
       runScan,
       nowMs,
     });
+    // Refresh lock mtime after potentially slow source scan before disk mutation
+    lock.touch();
     const relDisplay = data.targetRelPath.replace(/\\/g, '/');
 
     // Re-check symlink chain under lock BEFORE any mkdir or write!
@@ -710,7 +740,7 @@ export function writeArchive({
       gaps: data.gaps,
     };
   } finally {
-    releaseLock();
+    lock.release();
   }
 }
 

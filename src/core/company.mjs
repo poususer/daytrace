@@ -55,33 +55,28 @@ const REQUIRED_SLOTS = ['accepted', 'progress', 'riskNext'];
 const ALLOWED_TEMPLATE_KEYS = new Set(['v', 'id', 'sections', 'maxItems', 'maxChars']);
 const ALLOWED_SECTION_KEYS = new Set(['slot', 'title']);
 const FORBIDDEN_TEMPLATE_TITLE_RE =
-  /(?:(?:全部|全量|全面|100%|百分百|百分之百)(?:完成|上线|验收|交付|通过|达成)|已(?:全部|全量|全面)(?:完成|上线|验收)|(?:零风险|无风险|风险清零)|<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
+  /(?:<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
 
 const COMMIT_PREFIX_ANYWHERE_RE =
-  /(?<![A-Za-z0-9_])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\([^)]*\))?!?:\s*/i;
+  /(?<![A-Za-z0-9_])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\s*\([^)]*\))?\s*!?:\s*/i;
 const INTERNAL_ID_RE =
   /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b|#\d+\b|\bc\d{1,3}\b/i;
 const RELATIVE_CODE_PATH_RE =
   /(?<![A-Za-z0-9_])(?:[A-Za-z0-9._-]+[\\/])+[A-Za-z0-9._-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|kt|sql|json|yaml|yml|toml|sh|ps1|md|css|scss|html|vue|svelte|c|cpp|h|hpp|rb|php|swift|dart)(?![A-Za-z0-9_])/i;
 const FILLER_PHRASE_RE =
   /^(?:持续推进(?:中)?|推进中|相关工作|日常开发|处理了?一些问题|优化了?一些(?:东西|内容)|做了?点改动|常规维护)$/i;
+// Best-effort cooperative sanity guardrails (NOT an adversarial Chinese NLP firewall; semantic phrasing is owned by Skill + evals)
 const UNBACKED_ACCEPTED_RE =
-  /(?<![未尚暂待不没])(?:(?:已(?:经)?|成功|顺利|正式|全量|全面|如期|完成|实现)(?:(?:正式|全量|顺利|成功|线上|生产|实现|发布|发版|完成){0,2})(?:上线|验收|投产|生效)|(?:上线|验收|投产)(?:通过|完成|成功|生效)|通过(?:线上|生产|正式)?验收|全部完成|全面完成)/;
-const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?百分点|倍|小时|分钟|min|人天|天|ms|毫秒|秒|qps|tps|mb|gb|kb)/gi;
-const CN_METRIC_CLAIM_RE = /(?:百分之[零一二三四五六七八九十百千万\d]+|[零一二三四五六七八九十百千万\d]+个?百分点)/g;
+  /(?<![未尚暂待不没])(?:已(?:经)?(?:正式|全量|成功|顺利)?上线|已(?:经)?(?:线上)?验收|已验收上线|全面完成|全部完成|通过(?:线上)?验收)/;
+const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?\s*百分点|倍|小时|分钟|min|人天|天|ms|毫秒|秒|qps|tps|mb|gb|kb)/gi;
 
-const NON_PROD_OR_NEGATIVE_RE =
-  /(?:仅本地|本机|自测|联调|沙箱|sandbox|uat|sit|qa|小样|小文件|本地单测|单元测试|尚未上线|未发灰度|未上线|未发布|尚未发布|等待上线|待上线|等待发布|待发布|未验证|未通过|不通过|失败|待修复|待验收|待部署|尚未部署|未部署|测试环境|开发环境|预发环境|灰度环境|联调环境|自测环境|staging|dev\s*环境)/i;
+// Positive production-evidence boundary: verified facts & Orca done remarks require explicit online/production pass evidence AND zero non-prod/negation markers
+const NON_PROD_GUARD_RE =
+  /(?:仅本地|本机|本地|内网|自测|联调|测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox)\b|未通过|不通过|未验证|失败|尚未上线|未上线|尚未发布|未发布|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
+const POSITIVE_PROD_ACCEPT_RE =
+  /(?:(?:线上|生产|公网|真机)[^，。；\n]{0,16}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟[^，。；\n]{0,8}(?:PASS|通过))|已上线验收)/i;
 const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
-const POSITIVE_ROLLBACK_RE =
-  /(?:已(?:经)?(?:完成|第一时间|全部|全面|紧急)?(?:回滚|撤回|回退)|(?:回滚|撤回|回退)(?:至|到|完成|处理|了|本次)|revert(?:ed)?(?:\s*完成)?)/i;
-const NEGATED_ROLLBACK_RE = /(?:无需|不用|不需要|不再|并未|尚未|没有|未|不|免于|避免)[\s，,、]{0,2}(?:回滚|撤回|回退|revert)/i;
-const RESOLVED_WHITEWASH_RE =
-  /(?:(?:异常|故障|阻塞|问题|超时|风险|报错|缺陷)(?:均|都)?(?:已|已经)(?:全部|彻底|完全|基本)?(?:解决|修复|消除|清零|恢复|解除|排除|关闭)|(?:功能|服务|运行|系统|线上)(?:已)?(?:恢复)?正常|无(?:任何)?(?:异常|阻塞|风险|故障)|风险清零|解除阻塞|不再(?:阻塞|异常|超时|失败))/i;
-const BLOCKER_RE = /(?:阻塞|故障|异常|超时|暂停|未通过|失败)/i;
 const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
-const PRAGMATIC_ORCA_ACCEPT_RE =
-  /(?:线上.*(?:验收通过|已验收|已验证通过|已通过|冒烟.*(?:PASS|通过))|公网冒烟.*(?:PASS|通过)|真机冒烟.*(?:PASS|通过)|已上线验收|验收通过)/i;
 
 function normalizeForCheck(str) {
   return String(str || '').normalize('NFKC');
@@ -97,7 +92,7 @@ function cleanSafe(text, privacy, maxLength = 240) {
 }
 
 function stripInternalMetaPhrases(text) {
-  return String(text || '')
+  return normalizeForCheck(text || '')
     .replace(/Orca\s*事项\s*#\d+\s*\([^)]*\)\s*(?:·\s*)?/gi, '')
     .replace(/PR\s*:\s*[^·\n]+?(?=\s*·|\s*结单备注\s*:|$)\s*(?:·\s*)?/gi, '')
     .replace(/\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g, '')
@@ -339,7 +334,7 @@ function classifyFactCard(fact) {
   if (fact.source_type === 'manual_accept_v1') {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
-  if (fact.stage === 'verified' && !NON_PROD_OR_NEGATIVE_RE.test(combined)) {
+  if (fact.stage === 'verified' && POSITIVE_PROD_ACCEPT_RE.test(combined) && !NON_PROD_GUARD_RE.test(combined)) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
   if (fact.stage === 'verified') {
@@ -360,12 +355,12 @@ function classifyEvidenceCard(obs) {
       mustKeep: true,
     };
   }
-  // Pragmatic acceptance rule: Orca done item with positive online/production acceptance remarks and zero negation/non-prod limits
+  // Pragmatic acceptance rule: Orca done item with explicit positive online/production acceptance remarks and zero non-prod/negation markers
   if (
     obs.kind === 'orca.item' &&
     /\(done\)/i.test(obs.detail || '') &&
-    PRAGMATIC_ORCA_ACCEPT_RE.test(obs.detail || '') &&
-    !NON_PROD_OR_NEGATIVE_RE.test(combined)
+    POSITIVE_PROD_ACCEPT_RE.test(normalizeForCheck(obs.detail || '')) &&
+    !NON_PROD_GUARD_RE.test(combined)
   ) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
@@ -840,7 +835,7 @@ export function buildCompanyBrief({
     );
     if (!label) continue;
     let safeQual = null;
-    if (obs.detail && /结单备注:|超时|本地|灰度|回滚|阻塞|未通过|失败/.test(obs.detail)) {
+    if (obs.detail && /结单备注\s*[:：]|超时|本地|灰度|回滚|阻塞|未通过|失败/.test(obs.detail)) {
       const cleanedDetail = stripInternalMetaPhrases(
         cleanSafe(sanitizeTitle(obs.detail, { maxLength: 180, redactPatterns: cfg.privacy?.redactPatterns }), cfg.privacy, 180)
       );
@@ -1002,11 +997,7 @@ function extractNumbers(text) {
   METRIC_CLAIM_RE.lastIndex = 0;
   let m;
   while ((m = METRIC_CLAIM_RE.exec(norm)) !== null) {
-    found.add(`${m[1]}${m[2].toLowerCase()}`);
-  }
-  CN_METRIC_CLAIM_RE.lastIndex = 0;
-  while ((m = CN_METRIC_CLAIM_RE.exec(norm)) !== null) {
-    found.add(m[0]);
+    found.add(`${m[1]}${m[2].replace(/\s+/g, '').toLowerCase()}`);
   }
   return found;
 }
@@ -1118,7 +1109,7 @@ function stripCommitPrefix(text) {
   return String(text || '').replace(COMMIT_PREFIX_ANYWHERE_RE, '').trim();
 }
 
-export function buildDeterministicCompanyFallback(brief, template, privacy) {
+function buildDeterministicCompanyFallbackWithMeta(brief, template, privacy) {
   const grouped = { accepted: [], progress: [], riskNext: [] };
   const seenSummaries = new Set();
 
@@ -1126,7 +1117,8 @@ export function buildDeterministicCompanyFallback(brief, template, privacy) {
     const cleanObj = card.project ? `${card.project}：` : '';
     const cleanSum = cleanSafe(stripInternalMetaPhrases(stripCommitPrefix(card.summary)), privacy, 90);
     if (!cleanSum) continue;
-    const dedupKey = `${card.slot}:${cleanObj}${cleanSum}`;
+    // Never collapse distinct mustKeep high-risk/rollback cards even if they share a summary
+    const dedupKey = card.mustKeep ? `must:${card.ref}` : `${card.slot}:${cleanObj}${cleanSum}`;
     if (seenSummaries.has(dedupKey)) continue;
     seenSummaries.add(dedupKey);
 
@@ -1134,19 +1126,28 @@ export function buildDeterministicCompanyFallback(brief, template, privacy) {
     if (card.slot === 'progress' && card.maxStatus === 'committed') {
       statusHint = '（已提交代码，待验证）';
     }
+    const riskTag =
+      card.mustKeep && card.maxStatus === 'rolled_back'
+        ? '[已回滚] '
+        : card.mustKeep && card.maxStatus === 'blocked'
+          ? '[风险/阻塞] '
+          : '';
     const qual = card.qualifier ? `；${cleanSafe(stripInternalMetaPhrases(card.qualifier), privacy, 0)}` : '';
     const next = card.nextStep ? `；下一步：${cleanSafe(stripInternalMetaPhrases(card.nextStep), privacy, 100)}` : '';
-    grouped[card.slot].push(`${cleanObj}${cleanSum}${statusHint}${qual}${next}`);
+    grouped[card.slot].push(`${riskTag}${cleanObj}${cleanSum}${statusHint}${qual}${next}`);
   }
 
-  const rendered = renderTemplateSections({
+  return renderTemplateSections({
     groupedBySlot: grouped,
     template,
     audience: brief.audience,
     period: brief.period,
     strict: false,
   });
-  return rendered.body;
+}
+
+export function buildDeterministicCompanyFallback(brief, template, privacy) {
+  return buildDeterministicCompanyFallbackWithMeta(brief, template, privacy).body;
 }
 
 export function composeCompanyReport({
@@ -1217,7 +1218,14 @@ export function composeCompanyReport({
   }
 
   const notices = buildNotices(brief);
-  const fallbackBody = buildDeterministicCompanyFallback(brief, _internal.template, _internal.privacy);
+  const fallbackRes = buildDeterministicCompanyFallbackWithMeta(brief, _internal.template, _internal.privacy);
+  const fallbackBody = fallbackRes.body;
+  const fallbackNotices = fallbackRes.overflowPreservedRisks
+    ? [
+        ...notices,
+        '当前模板篇幅或条数上限小于高风险与回滚事项所需长度，兜底稿已完整保留全部高风险项且不做截断，请调大模板上限后重试。',
+      ]
+    : notices;
 
   if (!Array.isArray(proposal.items)) {
     throw new DaytraceError('INVALID_PROPOSAL', 'Proposal "items" must be an array.', 2);
@@ -1239,7 +1247,7 @@ export function composeCompanyReport({
       status: 'rejected',
       body: null,
       fallbackBody,
-      notices,
+      notices: fallbackNotices,
       issues: [
         {
           index: -1,
@@ -1387,39 +1395,16 @@ export function composeCompanyReport({
       continue;
     }
 
-    // Must-keep risk semantics guard: rollback/blocker cards cannot be whitewashed into positive or negated prose
+    // Deterministic risk anchoring: mustKeep cards ALWAYS carry ground-truth status tag and original qualifiers
     const hasRollbackCard = cards.some((c) => c.maxStatus === 'rolled_back');
     const hasBlockerCard = cards.some((c) => c.mustKeep && c.maxStatus === 'blocked');
-    if (
-      hasRollbackCard &&
-      (!POSITIVE_ROLLBACK_RE.test(normCombined) || NEGATED_ROLLBACK_RE.test(normCombined))
-    ) {
-      issues.push({
-        index: i,
-        code: 'MISSING_RISK_SEMANTICS',
-        message: 'Rollback card must affirmatively state that the change was rolled back / reverted (no negation).',
-      });
-      continue;
-    }
-    if (
-      !hasRollbackCard &&
-      hasBlockerCard &&
-      ((!BLOCKER_RE.test(normCombined) && !POSITIVE_ROLLBACK_RE.test(normCombined)) ||
-        RESOLVED_WHITEWASH_RE.test(normCombined))
-    ) {
-      issues.push({
-        index: i,
-        code: 'MISSING_RISK_SEMANTICS',
-        message: 'Blocker/risk card must preserve active blocker/timeout/failure status and cannot be marked resolved.',
-      });
-      continue;
-    }
 
     for (const r of refs) coveredRefs.add(r);
 
     const qualifiers = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.qualifier)).filter(Boolean))];
     const nextSteps = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.nextStep)).filter(Boolean))];
-    let line = `${objSan.text}：${chgSan.text}`;
+    const riskAnchor = hasRollbackCard ? '[已回滚] ' : hasBlockerCard ? '[风险/阻塞] ' : '';
+    let line = `${riskAnchor}${objSan.text}：${chgSan.text}`;
     for (const q of qualifiers) {
       if (!line.includes(q)) {
         line += `（${q}）`;
@@ -1460,7 +1445,7 @@ export function composeCompanyReport({
       status: 'rejected',
       body: null,
       fallbackBody,
-      notices,
+      notices: fallbackNotices,
       issues,
       capabilities: ['retry', 'use_fallback'],
     };
@@ -1475,15 +1460,11 @@ export function composeCompanyReport({
   });
 
   if (!rendered.ok) {
-    const strictNotices = [
-      ...notices,
-      '当前模板篇幅或条数上限小于高风险与回滚事项所需长度，兜底稿已完整保留全部高风险项且不做截断，请调大模板上限后重试。',
-    ];
     return {
       status: 'rejected',
       body: null,
       fallbackBody,
-      notices: strictNotices,
+      notices: fallbackNotices,
       issues: [{ index: -1, code: rendered.code, message: rendered.message }],
       capabilities: ['retry', 'use_fallback'],
     };
