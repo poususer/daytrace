@@ -72,11 +72,14 @@ const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?\s*百分点|倍|小时|分钟
 
 // Positive production-evidence boundary: verified facts & Orca done remarks require explicit online/production pass evidence AND zero non-prod/negation markers
 const NON_PROD_GUARD_RE =
-  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox|fail(?:ed)?|pending)\b|(?:(?:尚未|暂未|并未|还没|未|没(?:有)?|无(?:法)?|非|不(?![仅但只单]))|\b(?:not(?!\s+only)|no|never|cannot|without)\b)[^，。；\n]{0,12}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|PASS|发布)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
+  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox|fail(?:ed)?|pending)\b|(?:(?:尚未|暂未|并未|还没|未|没(?:有)?|无(?:法)?|非)|\b(?:not(?!\s+only)|no|never|cannot|without)\b)[^，。；\n]{0,12}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|PASS|发布)|不(?:通过|验收|验证|合格|达标|上线|发布|生效)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
 const POSITIVE_PROD_ACCEPT_RE =
-  /(?:(?:线上|生产|公网|真机)[^，。；\n未没无非不]{0,16}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟(?![^，。；\n]{0,10}\b(?:not|no|never|fail)\b)[^，。；\n未没无非不]{0,8}(?:PASS|通过))|已上线验收)/i;
+  /(?:(?:线上|生产|公网|真机)[^，。；\n未没无非]{0,24}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟(?![^，。；\n]{0,10}\b(?:not|no|never|fail)\b)[^，。；\n未没无非]{0,10}(?:PASS|通过))|已上线验收)/i;
 const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
 const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
+const GIT_REVERT_COMMIT_RE = /^(?:revert(?:\([^)]*\))?[:：\s]|回滚本次|已回滚)/i;
+const NON_INCIDENT_WORK_RE =
+  /(?:自动回滚|回滚(?:能力|机制|回归|测试|用例)|撤回检索|修复[^，。；\n]{0,12}阻塞|审查[^，。；\n]{0,8}阻塞|阻塞(?:项|修复|治理))/;
 
 function normalizeForCheck(str) {
   return String(str || '').normalize('NFKC');
@@ -348,7 +351,16 @@ function classifyFactCard(fact) {
 
 function classifyEvidenceCard(obs) {
   const combined = normalizeForCheck(`${obs.label || ''} ${obs.detail || ''}`);
-  if (ROLLBACK_OR_BLOCK_RE.test(combined)) {
+  if (obs.kind === 'git.commit') {
+    if (GIT_REVERT_COMMIT_RE.test(normalizeForCheck(obs.label || ''))) {
+      return { slot: 'riskNext', maxStatus: 'rolled_back', mustKeep: true };
+    }
+    return { slot: 'progress', maxStatus: 'committed', mustKeep: false };
+  }
+  if (obs.kind === 'orca.session' || obs.kind === 'agent.session') {
+    return { slot: 'progress', maxStatus: 'in_progress', mustKeep: false };
+  }
+  if (ROLLBACK_OR_BLOCK_RE.test(combined) && !NON_INCIDENT_WORK_RE.test(combined)) {
     return {
       slot: 'riskNext',
       maxStatus: ROLLBACK_RE.test(combined) ? 'rolled_back' : 'blocked',
@@ -367,9 +379,6 @@ function classifyEvidenceCard(obs) {
   }
   if (obs.kind === 'meeting') {
     return { slot: 'progress', maxStatus: 'decided', mustKeep: false };
-  }
-  if (obs.kind === 'git.commit') {
-    return { slot: 'progress', maxStatus: 'committed', mustKeep: false };
   }
   return { slot: 'progress', maxStatus: 'in_progress', mustKeep: false };
 }

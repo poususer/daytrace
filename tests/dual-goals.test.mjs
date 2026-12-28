@@ -1235,8 +1235,24 @@ test('first-principles structural invariants: positive production acceptance, sa
             project: 'concessiveok',
             actor: 'self',
             kind: 'orca.item',
-            label: '支付双通道任务',
-            detail: 'Orca 事项 #203 (done) · 结单备注：不但线上验收通过而且公网冒烟通过',
+            label: '竖版卡面宝石费用改为横排并实战验证重启不丢对局',
+            detail: 'Orca 事项 #203 (done) · 结单备注：不但线上验收通过而且重启不丢对局冒烟均已验证通过',
+          }),
+          JSON.stringify({
+            time: '2026-12-26T15:10:00+08:00',
+            id: 'g-meta-rb',
+            project: 'metarb',
+            actor: 'self',
+            kind: 'git.commit',
+            label: 'ci(cd): 接入镜像仓库实现极速部署与自动回滚并修复审查阻塞项',
+          }),
+          JSON.stringify({
+            time: '2026-12-26T15:12:00+08:00',
+            id: 'g-real-revert',
+            project: 'realrev',
+            actor: 'self',
+            kind: 'git.commit',
+            label: 'revert(pay): 回滚异常扣款提交',
           }),
         ].join('\n') + '\n',
         'utf8'
@@ -1256,9 +1272,12 @@ test('first-principles structural invariants: positive production acceptance, sa
       assert.equal(r4Brief.cards.find((c) => c.project === 'smokeneg').slot, 'progress');
       assert.equal(r4Brief.cards.find((c) => c.project === 'smokeok').slot, 'accepted');
       assert.equal(r4Brief.cards.find((c) => c.project === 'concessiveok').slot, 'accepted');
+      assert.equal(r4Brief.cards.find((c) => c.project === 'metarb').slot, 'progress');
+      assert.equal(r4Brief.cards.find((c) => c.project === 'realrev').slot, 'riskNext');
 
       // 3) Merged rolled_back + blocked cards emit BOTH [已回滚] and [风险/阻塞] anchors
       const mixCards = r4Brief.cards.filter((c) => c.project === 'mixrisk');
+      const realRevCard = r4Brief.cards.find((c) => c.project === 'realrev');
       assert.equal(mixCards.length, 2);
       const mergedRisk = composeCompanyReport({
         bookId: 'work',
@@ -1273,6 +1292,7 @@ test('first-principles structural invariants: positive production acceptance, sa
           digest: r4Brief.digest,
           items: [
             { refs: mixCards.map((c) => c.ref), object: '混合风险排查', change: '灰度回滚且导入阻塞待处理' },
+            { refs: [realRevCard.ref], object: '支付扣款回滚', change: '已回滚异常扣款提交' },
           ],
         },
       });
