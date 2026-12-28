@@ -55,23 +55,29 @@ const REQUIRED_SLOTS = ['accepted', 'progress', 'riskNext'];
 const ALLOWED_TEMPLATE_KEYS = new Set(['v', 'id', 'sections', 'maxItems', 'maxChars']);
 const ALLOWED_SECTION_KEYS = new Set(['slot', 'title']);
 const FORBIDDEN_TEMPLATE_TITLE_RE =
-  /(?:全部完成|已全部上线|全量完成|100%\s*完成|百分之百完成|<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
+  /(?:(?:全部|全量|全面|100%|百分百|百分之百)(?:完成|上线|验收|交付|通过|达成)|已(?:全部|全量|全面)(?:完成|上线|验收)|(?:零风险|无风险|风险清零)|<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
 
 const COMMIT_PREFIX_ANYWHERE_RE =
-  /(?:^|[\s，。；：:（(])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\([^)]*\))?!?:\s*/i;
-const INTERNAL_ID_RE = /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|(?<![A-Za-z0-9])#\d{1,}\b|\bc\d{1,3}\b/i;
+  /(?<![A-Za-z0-9_])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\([^)]*\))?!?:\s*/i;
+const INTERNAL_ID_RE =
+  /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b|#\d+\b|\bc\d{1,3}\b/i;
 const RELATIVE_CODE_PATH_RE =
-  /(?:^|[\s，。；：:（(])(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|kt|sql|json|yaml|yml|toml|sh|ps1|md)\b/i;
+  /(?<![A-Za-z0-9_])(?:[A-Za-z0-9._-]+[\\/])+[A-Za-z0-9._-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|kt|sql|json|yaml|yml|toml|sh|ps1|md|css|scss|html|vue|svelte|c|cpp|h|hpp|rb|php|swift|dart)(?![A-Za-z0-9_])/i;
 const FILLER_PHRASE_RE =
   /^(?:持续推进(?:中)?|推进中|相关工作|日常开发|处理了?一些问题|优化了?一些(?:东西|内容)|做了?点改动|常规维护)$/i;
 const UNBACKED_ACCEPTED_RE =
-  /(?:已(?:经)?(?:线上)?验收|已(?:经)?(?:全量|正式|成功|顺利)?上线|成功上线|顺利上线|正式上线|完成上线|已发布上线|通过验收|线上生效|全面完成|全部完成|已发版验收)/;
-const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|倍|小时|人天|天|ms|毫秒|秒)/gi;
-const CN_METRIC_CLAIM_RE = /百分之[零一二三四五六七八九十百千万\d]+/g;
+  /(?<![未尚暂待不没])(?:(?:已(?:经)?|成功|顺利|正式|全量|全面|如期|完成|实现)(?:(?:正式|全量|顺利|成功|线上|生产|实现|发布|发版|完成){0,2})(?:上线|验收|投产|生效)|(?:上线|验收|投产)(?:通过|完成|成功|生效)|通过(?:线上|生产|正式)?验收|全部完成|全面完成)/;
+const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?百分点|倍|小时|分钟|min|人天|天|ms|毫秒|秒|qps|tps|mb|gb|kb)/gi;
+const CN_METRIC_CLAIM_RE = /(?:百分之[零一二三四五六七八九十百千万\d]+|[零一二三四五六七八九十百千万\d]+个?百分点)/g;
 
 const NON_PROD_OR_NEGATIVE_RE =
-  /(?:仅本地|本机|小样|小文件|本地单测|尚未上线|未发灰度|未上线|未验证|未通过|不通过|失败|待修复|待验收|待部署|尚未部署|未部署|测试环境|开发环境|预发环境|灰度环境|staging|dev\s*环境)/i;
+  /(?:仅本地|本机|自测|联调|沙箱|sandbox|uat|sit|qa|小样|小文件|本地单测|单元测试|尚未上线|未发灰度|未上线|未发布|尚未发布|等待上线|待上线|等待发布|待发布|未验证|未通过|不通过|失败|待修复|待验收|待部署|尚未部署|未部署|测试环境|开发环境|预发环境|灰度环境|联调环境|自测环境|staging|dev\s*环境)/i;
 const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
+const POSITIVE_ROLLBACK_RE =
+  /(?:已(?:经)?(?:完成|第一时间|全部|全面|紧急)?(?:回滚|撤回|回退)|(?:回滚|撤回|回退)(?:至|到|完成|处理|了|本次)|revert(?:ed)?(?:\s*完成)?)/i;
+const NEGATED_ROLLBACK_RE = /(?:无需|不用|不需要|不再|并未|尚未|没有|未|不|免于|避免)[\s，,、]{0,2}(?:回滚|撤回|回退|revert)/i;
+const RESOLVED_WHITEWASH_RE =
+  /(?:(?:异常|故障|阻塞|问题|超时|风险|报错|缺陷)(?:均|都)?(?:已|已经)(?:全部|彻底|完全|基本)?(?:解决|修复|消除|清零|恢复|解除|排除|关闭)|(?:功能|服务|运行|系统|线上)(?:已)?(?:恢复)?正常|无(?:任何)?(?:异常|阻塞|风险|故障)|风险清零|解除阻塞|不再(?:阻塞|异常|超时|失败))/i;
 const BLOCKER_RE = /(?:阻塞|故障|异常|超时|暂停|未通过|失败)/i;
 const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
 const PRAGMATIC_ORCA_ACCEPT_RE =
@@ -93,13 +99,15 @@ function cleanSafe(text, privacy, maxLength = 240) {
 function stripInternalMetaPhrases(text) {
   return String(text || '')
     .replace(/Orca\s*事项\s*#\d+\s*\([^)]*\)\s*(?:·\s*)?/gi, '')
-    .replace(/PR:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\s*(?:·\s*)?/gi, '')
+    .replace(/PR\s*:\s*[^·\n]+?(?=\s*·|\s*结单备注\s*:|$)\s*(?:·\s*)?/gi, '')
+    .replace(/\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g, '')
     .replace(/\d+\s*次子派单\s*(?:·\s*)?/g, '')
-    .replace(/结单备注:\s*/g, '')
-    .replace(/(?<![A-Za-z0-9])#\d+\b/g, '')
+    .replace(/结单备注\s*:\s*/g, '')
+    .replace(/#\d+\b/g, '')
     .replace(/\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b/gi, '')
-    .replace(/\s*·\s*$/g, '')
-    .replace(/^\s*·\s*/g, '')
+    .replace(/\bc\d{1,3}\b/gi, '')
+    .replace(/(?:\s*·\s*){2,}/g, ' · ')
+    .replace(/^[\s·,，;；]+|[\s·,，;；]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -176,8 +184,8 @@ export function validateTemplate(raw) {
     }
     seenSlots.add(slot);
     const title = sec.title.trim();
-    const normTitle = normalizeForCheck(title);
-    if (!title || title.length > 24 || /[\r\n]/.test(title) || FORBIDDEN_TEMPLATE_TITLE_RE.test(normTitle)) {
+    const normTitleCollapsed = normalizeForCheck(title).replace(/\s+/g, '');
+    if (!title || title.length > 24 || /[\r\n]/.test(title) || FORBIDDEN_TEMPLATE_TITLE_RE.test(normTitleCollapsed)) {
       throw new DaytraceError('INVALID_TEMPLATE', `Invalid or unsafe section title "${sec.title}".`, 2);
     }
     normalizedSections.push({ slot, title });
@@ -633,13 +641,23 @@ export function buildCompanyBrief({
     if (p.name) ledgerProjByName.set(p.name.toLowerCase(), p);
   }
 
-  // Optional allowlist filter applied consistently across ALL sources (git, events-file, orca, etc.) when configured
+  // Optional allowlist filter applied strictly from persisted config (runtime --repo cannot widen an explicit allowlist)
   const allowlistKeys = new Set(
-    [...(cfg.company?.repoAllowlist || []), ...repos.map(normalizeFsPath)]
-      .map((r) => canonicalPathKey(r))
-      .filter(Boolean)
+    (cfg.company?.repoAllowlist || []).map((r) => canonicalPathKey(r)).filter(Boolean)
   );
-  const enforceAllowlist = (cfg.company?.repoAllowlist || []).length > 0;
+  const enforceAllowlist = allowlistKeys.size > 0;
+
+  if (enforceAllowlist) {
+    confirmedFacts = confirmedFacts.filter((f) => {
+      const matched =
+        (f.project_id && ledgerProjById.get(f.project_id)) ||
+        (f.project_canonical_key && ledgerProjByCanonical.get(f.project_canonical_key)) ||
+        null;
+      const key = f.project_canonical_key || matched?.canonical_key || (f.project_root ? canonicalPathKey(f.project_root) : '');
+      if (!key) return true; // manual non-repo note
+      return allowlistKeys.has(key);
+    });
+  }
 
   const isObservationAllowlisted = (obs) => {
     if (!enforceAllowlist) return true;
@@ -1047,19 +1065,21 @@ function renderTemplateSections({ groupedBySlot, template, audience, period, str
 
   const maxTotal = Math.min(template.maxItems, period === 'day' ? 5 : template.maxItems);
   // NEVER silently drop riskNext items when maxItems is too small
-  if (groupedBySlot.riskNext.length > maxTotal) {
-    if (strict) {
-      return {
-        ok: false,
-        code: 'TEMPLATE_MAX_ITEMS_EXCEEDED',
-        message: `Risk/rollback items (${groupedBySlot.riskNext.length}) exceed template maxItems (${maxTotal}); refusing to hide risks.`,
-      };
-    }
+  if (groupedBySlot.riskNext.length > maxTotal && strict) {
+    return {
+      ok: false,
+      code: 'TEMPLATE_MAX_ITEMS_EXCEEDED',
+      message: `Risk/rollback items (${groupedBySlot.riskNext.length}) exceed template maxItems (${maxTotal}); refusing to hide risks.`,
+    };
   }
 
   const kept = { accepted: [], progress: [], riskNext: [] };
-  let remaining = maxTotal;
-  for (const slot of ['riskNext', 'accepted', 'progress']) {
+  // In non-strict safety fallback, ALWAYS retain EVERY riskNext item even if it exceeds maxTotal
+  for (const line of groupedBySlot.riskNext) {
+    kept.riskNext.push(line);
+  }
+  let remaining = Math.max(0, maxTotal - kept.riskNext.length);
+  for (const slot of ['accepted', 'progress']) {
     for (const line of groupedBySlot[slot]) {
       if (remaining <= 0) break;
       kept[slot].push(line);
@@ -1069,7 +1089,7 @@ function renderTemplateSections({ groupedBySlot, template, audience, period, str
 
   let body = formatSectionsText(kept, template, audience);
 
-  // Enforce hard maxChars ceiling: drop optional progress first, then accepted, NEVER drop riskNext
+  // Enforce hard maxChars ceiling: drop optional progress first, then accepted, NEVER drop or truncate riskNext
   while (kept.progress.length > 0 && body.length > template.maxChars) {
     kept.progress.pop();
     body = formatSectionsText(kept, template, audience);
@@ -1087,11 +1107,11 @@ function renderTemplateSections({ groupedBySlot, template, audience, period, str
         message: `Rendered body (${body.length} chars) exceeds template maxChars (${template.maxChars}) even after dropping optional items.`,
       };
     }
-    // Non-strict fallback: truncate cleanly only if needed
-    body = body.slice(0, Math.max(0, template.maxChars - 1)) + '…';
+    // Non-strict safety fallback: NEVER slice/truncate riskNext or mandatory qualifiers; return full safety body intact
+    return { ok: true, body, overflowPreservedRisks: true };
   }
 
-  return { ok: true, body };
+  return { ok: true, body, overflowPreservedRisks: kept.riskNext.length > maxTotal };
 }
 
 function stripCommitPrefix(text) {
@@ -1299,7 +1319,7 @@ export function composeCompanyReport({
     const normObj = normalizeForCheck(rawObj);
     const normChange = normalizeForCheck(rawChange);
     const normCombined = `${normObj} ${normChange}`;
-    const fillerCandidate = normChange.replace(/[。！!？?，,；;]+$/g, '').trim();
+    const fillerCandidate = normChange.replace(/[。！!？?，,；;….\s]+$/g, '').trim();
 
     if (COMMIT_PREFIX_ANYWHERE_RE.test(normChange) || COMMIT_PREFIX_ANYWHERE_RE.test(normObj)) {
       issues.push({ index: i, code: 'RAW_COMMIT_PREFIX', message: 'Translate commit prefixes into plain language.' });
@@ -1367,22 +1387,30 @@ export function composeCompanyReport({
       continue;
     }
 
-    // Must-keep risk semantics guard: rollback/blocker cards cannot be whitewashed into positive prose
+    // Must-keep risk semantics guard: rollback/blocker cards cannot be whitewashed into positive or negated prose
     const hasRollbackCard = cards.some((c) => c.maxStatus === 'rolled_back');
     const hasBlockerCard = cards.some((c) => c.mustKeep && c.maxStatus === 'blocked');
-    if (hasRollbackCard && !ROLLBACK_RE.test(normCombined)) {
+    if (
+      hasRollbackCard &&
+      (!POSITIVE_ROLLBACK_RE.test(normCombined) || NEGATED_ROLLBACK_RE.test(normCombined))
+    ) {
       issues.push({
         index: i,
         code: 'MISSING_RISK_SEMANTICS',
-        message: 'Rollback card must explicitly state that the change was rolled back / reverted.',
+        message: 'Rollback card must affirmatively state that the change was rolled back / reverted (no negation).',
       });
       continue;
     }
-    if (!hasRollbackCard && hasBlockerCard && !BLOCKER_RE.test(normCombined) && !ROLLBACK_RE.test(normCombined)) {
+    if (
+      !hasRollbackCard &&
+      hasBlockerCard &&
+      ((!BLOCKER_RE.test(normCombined) && !POSITIVE_ROLLBACK_RE.test(normCombined)) ||
+        RESOLVED_WHITEWASH_RE.test(normCombined))
+    ) {
       issues.push({
         index: i,
         code: 'MISSING_RISK_SEMANTICS',
-        message: 'Blocker/risk card must explicitly preserve the blocker, timeout, failure, or pause status.',
+        message: 'Blocker/risk card must preserve active blocker/timeout/failure status and cannot be marked resolved.',
       });
       continue;
     }
@@ -1402,9 +1430,17 @@ export function composeCompanyReport({
         line += `；下一步：${n}`;
       }
     }
-    // Final line check against internal IDs
-    if (INTERNAL_ID_RE.test(line)) {
+    // Final line check against internal IDs: strip and re-verify
+    if (INTERNAL_ID_RE.test(normalizeForCheck(line))) {
       line = stripInternalMetaPhrases(line);
+    }
+    if (INTERNAL_ID_RE.test(normalizeForCheck(line))) {
+      issues.push({
+        index: i,
+        code: 'INTERNAL_ID_LEAK',
+        message: 'Final rendered line still contained an internal ID or repository reference.',
+      });
+      continue;
     }
     grouped[finalSlot].push(line);
   }
@@ -1439,11 +1475,15 @@ export function composeCompanyReport({
   });
 
   if (!rendered.ok) {
+    const strictNotices = [
+      ...notices,
+      '当前模板篇幅或条数上限小于高风险与回滚事项所需长度，兜底稿已完整保留全部高风险项且不做截断，请调大模板上限后重试。',
+    ];
     return {
       status: 'rejected',
       body: null,
       fallbackBody,
-      notices,
+      notices: strictNotices,
       issues: [{ index: -1, code: rendered.code, message: rendered.message }],
       capabilities: ['retry', 'use_fallback'],
     };

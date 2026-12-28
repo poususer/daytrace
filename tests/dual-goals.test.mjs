@@ -893,3 +893,300 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('review round-2 regressions: fallback preserves all mustKeep, negated/resolved risk whitewash rejected, multi-PR stripped, compose/template/non-prod variants blocked, allowlist not widened by --repo', () => {
+  const root = makeTempDir('daytrace-rev2-');
+  const eventsPath = path.join(root, 'rev2.jsonl');
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const nowMs = new Date('2026-12-26T20:00:00+08:00').getTime();
+
+    // 1. Two rollbacks + one blocker + two non-prod verified facts
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'rb1',
+      stage: 'rolled_back',
+      visibility: 'reportable',
+      summary: '第一条对账页筛选灰度异常已回滚',
+      qualifier: '大流量并发下出现重复扣款异常，已第一时间全部回滚并暂停灰度发布等待排查根因，周一复盘。',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'rb2',
+      stage: 'rolled_back',
+      visibility: 'reportable',
+      summary: '第二条结算任务异常已回滚',
+      qualifier: '下游超时触发回滚，待修复后重测。',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'blk1',
+      stage: 'blocked',
+      visibility: 'reportable',
+      summary: '导入队列出现内存异常阻塞发布',
+      qualifier: '目前处于阻塞状态',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'selfv',
+      stage: 'verified',
+      visibility: 'reportable',
+      summary: '导出字段补齐自测验证',
+      qualifier: '仅自测环境通过，尚未发布',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'intv',
+      stage: 'verified',
+      visibility: 'reportable',
+      summary: '账单回调接口联调验证',
+      qualifier: '仅联调环境验证通过，等待上线',
+    });
+
+    // Multi-PR Orca done item + normal commit
+    fs.writeFileSync(
+      eventsPath,
+      [
+        JSON.stringify({
+          time: '2026-12-26T15:00:00+08:00',
+          id: 'orca-multi-pr',
+          project: 'pay',
+          actor: 'self',
+          kind: 'orca.item',
+          label: '支付对账导出精度修复',
+          detail: 'Orca 事项 #144 (done) · PR: org/alpha#1, org/beta#2, org/gamma#33 · 结单备注: 线上冒烟已验证通过',
+        }),
+        JSON.stringify({
+          time: '2026-12-26T16:00:00+08:00',
+          id: 'git-normal-1',
+          project: 'cache',
+          actor: 'self',
+          kind: 'git.commit',
+          label: '调整索引缓存策略',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const brief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs,
+    });
+
+    // Blocker 6: non-prod verified facts stay in progress
+    assert.equal(brief.cards.find((c) => c.project === 'selfv').slot, 'progress');
+    assert.equal(brief.cards.find((c) => c.project === 'intv').slot, 'progress');
+
+    // Blocker 3: multi-PR Orca metadata completely stripped from brief
+    const orcaCard = brief.cards.find((c) => c.project === 'pay');
+    assert.equal(orcaCard.slot, 'accepted');
+    assert.equal(String(orcaCard.qualifier || '').includes('org/beta#2'), false);
+    assert.equal(String(orcaCard.qualifier || '').includes('#144'), false);
+    assert.equal(String(orcaCard.qualifier || '').includes('org/gamma#33'), false);
+
+    // Blocker 2: negated rollback & resolved blocker whitewash BOTH rejected
+    const rb1Card = brief.cards.find((c) => c.project === 'rb1');
+    const rb2Card = brief.cards.find((c) => c.project === 'rb2');
+    const blkCard = brief.cards.find((c) => c.project === 'blk1');
+    const devCard = brief.cards.find((c) => c.project === 'cache');
+
+    const negatedRb = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: brief.asOf,
+        digest: brief.digest,
+        items: [
+          { refs: [rb1Card.ref], object: '对账页筛选', change: '无需回滚，功能正常' },
+          { refs: [rb2Card.ref], object: '结算任务', change: '异常已回滚至稳定版本' },
+          { refs: [blkCard.ref], object: '导入队列', change: '内存异常阻塞发布' },
+        ],
+      },
+    });
+    assert.equal(negatedRb.status, 'rejected');
+    assert.ok(negatedRb.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
+
+    const resolvedBlk = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: brief.asOf,
+        digest: brief.digest,
+        items: [
+          { refs: [rb1Card.ref], object: '对账页筛选', change: '灰度异常已回滚' },
+          { refs: [rb2Card.ref], object: '结算任务', change: '下游超时已回滚' },
+          { refs: [blkCard.ref], object: '导入队列', change: '异常已全部解决' },
+        ],
+      },
+    });
+    assert.equal(resolvedBlk.status, 'rejected');
+    assert.ok(resolvedBlk.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
+
+    // Blocker 4: all 5 bypass variants rejected
+    const rev2Bypasses = [
+      { change: '完成fix(cache):调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
+      { change: '持续推进中…', code: 'EMPTY_FILLER' },
+      { change: '修改 src\\core\\company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
+      { change: '索引缓存调整顺利实现上线', code: 'UNBACKED_STATUS_CLAIM' },
+      { change: '查询效率提升 35 个百分点', code: 'UNBACKED_METRIC' },
+    ];
+    for (const s of rev2Bypasses) {
+      const r = composeCompanyReport({
+        bookId: 'work',
+        dataRoot: root,
+        anchorDay: '2026-12-26',
+        sources: [],
+        eventsFile: eventsPath,
+        nowMs: nowMs + 1000,
+        proposal: {
+          v: 1,
+          asOf: brief.asOf,
+          digest: brief.digest,
+          items: [
+            { refs: [rb1Card.ref], object: '对账页筛选', change: '灰度异常已回滚' },
+            { refs: [rb2Card.ref], object: '结算任务', change: '下游超时已回滚' },
+            { refs: [blkCard.ref], object: '导入队列', change: '内存异常阻塞发布' },
+            { refs: [devCard.ref], object: '索引缓存', change: s.change },
+          ],
+        },
+      });
+      assert.equal(r.status, 'rejected', `Expected rejection for "${s.change}"`);
+      assert.ok(r.issues.some((i) => i.code === s.code), `Expected ${s.code} for "${s.change}", got ${JSON.stringify(r.issues)}`);
+    }
+
+    // Blocker 1: fallbackBody on strict maxItems/maxChars rejection NEVER drops or truncates mustKeep risks/qualifiers
+    const tinyTplPath = path.join(root, 'tiny2.json');
+    fs.writeFileSync(
+      tinyTplPath,
+      JSON.stringify({
+        v: 1,
+        id: 'tiny2',
+        sections: [
+          { slot: 'accepted', title: '成果' },
+          { slot: 'progress', title: '进展' },
+          { slot: 'riskNext', title: '风险' },
+        ],
+        maxItems: 1,
+        maxChars: 120,
+      }),
+      'utf8'
+    );
+    importTemplateFile(tinyTplPath, root);
+    const tinyB = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      templateId: 'tiny2',
+      sources: [],
+      nowMs,
+    });
+    const tRb1 = tinyB.cards.find((c) => c.project === 'rb1');
+    const tRb2 = tinyB.cards.find((c) => c.project === 'rb2');
+    const tBlk = tinyB.cards.find((c) => c.project === 'blk1');
+    const strictReject = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      templateId: 'tiny2',
+      sources: [],
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: tinyB.asOf,
+        digest: tinyB.digest,
+        items: [
+          { refs: [tRb1.ref], object: '对账页筛选', change: '灰度异常已回滚' },
+          { refs: [tRb2.ref], object: '结算任务', change: '下游超时已回滚' },
+          { refs: [tBlk.ref], object: '导入队列', change: '内存异常阻塞发布' },
+        ],
+      },
+    });
+    assert.equal(strictReject.status, 'rejected');
+    assert.ok(strictReject.issues.some((i) => i.code === 'TEMPLATE_MAX_ITEMS_EXCEEDED'));
+    // fallbackBody retains ALL 3 mustKeep items and full qualifier without ellipsis truncation!
+    assert.match(strictReject.fallbackBody, /第一条对账页筛选灰度异常已回滚/);
+    assert.match(strictReject.fallbackBody, /第二条结算任务异常已回滚/);
+    assert.match(strictReject.fallbackBody, /导入队列出现内存异常阻塞发布/);
+    assert.match(strictReject.fallbackBody, /周一复盘/);
+    assert.equal(strictReject.fallbackBody.endsWith('…'), false);
+
+    // Blocker 5: "100 % 完成" & "百分百完成" template titles rejected
+    for (const badTitle of ['100 % 完成', '百分百完成', '百分之百 完成', '零风险']) {
+      const p = path.join(root, `bad-${Math.random().toString(36).slice(2)}.json`);
+      fs.writeFileSync(
+        p,
+        JSON.stringify({
+          v: 1,
+          id: 'bad-title-v2',
+          sections: [
+            { slot: 'accepted', title: badTitle },
+            { slot: 'progress', title: '推进中' },
+            { slot: 'riskNext', title: '风险' },
+          ],
+        }),
+        'utf8'
+      );
+      assert.throws(() => checkTemplateFile(p), /unsafe section title/i, `Expected rejection for title "${badTitle}"`);
+    }
+
+    // NB 3: runtime --repo cannot widen a persisted repoAllowlist
+    const allowRoot2 = makeTempDir('daytrace-allow2-');
+    const repoOk = path.join(allowRoot2, 'ok');
+    const repoExtra = path.join(allowRoot2, 'extra');
+    fs.mkdirSync(repoOk, { recursive: true });
+    fs.mkdirSync(repoExtra, { recursive: true });
+    try {
+      initBook({ bookId: 'work', dataRoot: allowRoot2 });
+      runCli(['company', 'allow-repo', repoOk], { DAYTRACE_HOME: allowRoot2 });
+      const ev2 = path.join(allowRoot2, 'ev2.jsonl');
+      fs.writeFileSync(
+        ev2,
+        [
+          JSON.stringify({ time: '2026-12-26T10:00:00+08:00', id: 'o1', project: 'ok', projectRoot: repoOk, actor: 'self', kind: 'git.commit', label: 'OK_COMMIT' }),
+          JSON.stringify({ time: '2026-12-26T10:05:00+08:00', id: 'e1', project: 'extra', projectRoot: repoExtra, actor: 'self', kind: 'git.commit', label: 'EXTRA_UNLISTED_COMMIT' }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const strictAllowBrief = buildCompanyBrief({
+        bookId: 'work',
+        dataRoot: allowRoot2,
+        anchorDay: '2026-12-26',
+        sources: [],
+        eventsFile: ev2,
+        repos: [repoExtra],
+        nowMs,
+      });
+      const str = JSON.stringify(strictAllowBrief);
+      assert.match(str, /OK_COMMIT/);
+      assert.equal(str.includes('EXTRA_UNLISTED_COMMIT'), false);
+    } finally {
+      fs.rmSync(allowRoot2, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

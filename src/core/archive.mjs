@@ -100,18 +100,32 @@ function assertNoSymlinkInChain(baseRoot, targetPath) {
 
 function acquireArchiveLock(lockPath) {
   ensurePrivateDir(path.dirname(lockPath));
-  const payload = JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n';
+  const token = crypto.randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, at: Date.now(), token }) + '\n';
+  const release = () => {
+    try {
+      const cur = fs.readFileSync(lockPath, 'utf8');
+      if (cur.includes(token)) {
+        fs.rmSync(lockPath, { force: true });
+      }
+    } catch {
+      // ignore cleanup error if already removed
+    }
+  };
   try {
     fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    return release;
   } catch (err) {
     if (err && err.code === 'EEXIST') {
-      // Clear obviously stale lock (>2 minutes old)
+      // Atomically claim stale lock (>2 minutes old) via rename before unlinking
       try {
         const st = fs.statSync(lockPath);
         if (Date.now() - st.mtimeMs > 120 * 1000) {
-          fs.rmSync(lockPath, { force: true });
+          const stalePath = `${lockPath}.stale-${token}`;
+          fs.renameSync(lockPath, stalePath);
+          fs.rmSync(stalePath, { force: true });
           fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-          return () => fs.rmSync(lockPath, { force: true });
+          return release;
         }
       } catch {
         // Fall through to busy error
@@ -120,13 +134,6 @@ function acquireArchiveLock(lockPath) {
     }
     throw err;
   }
-  return () => {
-    try {
-      fs.rmSync(lockPath, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-  };
 }
 
 function resolveArchivePeriod({ period = 'week', anchorDay = null, weekStart = 1, nowMs = Date.now() }) {
@@ -506,22 +513,40 @@ export function writeArchive({
     );
   }
 
-  const data = buildPersonalArchiveData({
-    bookId,
-    dataRoot,
+  const safeBook = sanitizeBookId(bookId);
+  const cfgForLock = readBookConfig(safeBook, dataRoot);
+  const archiveRootForLock = resolveTrustedArchiveRoot(cfgForLock, dataRoot);
+  const periodForLock = resolveArchivePeriod({
     period,
     anchorDay,
-    sources,
-    eventsFile,
-    repos,
-    runScan,
+    weekStart: cfgForLock.weekStart ?? 1,
     nowMs,
   });
-
-  const relDisplay = data.targetRelPath.replace(/\\/g, '/');
-  const releaseLock = acquireArchiveLock(data.lockPath);
+  const lockKey = archiveStateKey({
+    bookId: safeBook,
+    archiveRoot: archiveRootForLock,
+    period: periodForLock.period,
+    startDay: periodForLock.startDay,
+    endDay: periodForLock.endDay,
+  });
+  const preLockPath = path.join(getArchiveStateDir(dataRoot), `${lockKey}.lock`);
+  const releaseLock = acquireArchiveLock(preLockPath);
 
   try {
+    // Build snapshot INSIDE lock so state & source reads stay consistent with file writes
+    const data = buildPersonalArchiveData({
+      bookId,
+      dataRoot,
+      period,
+      anchorDay,
+      sources,
+      eventsFile,
+      repos,
+      runScan,
+      nowMs,
+    });
+    const relDisplay = data.targetRelPath.replace(/\\/g, '/');
+
     // Re-check symlink chain under lock BEFORE any mkdir or write!
     assertNoSymlinkInChain(data.archiveRoot, data.targetPath);
 
