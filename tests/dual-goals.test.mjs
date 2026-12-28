@@ -1160,6 +1160,14 @@ test('first-principles structural invariants: positive production acceptance, sa
         '非线上环境验收通过',
         '尚未公网冒烟通过',
         '尚未真机冒烟通过',
+        '没线上验收通过',
+        '还没线上验收通过',
+        '没生产验证通过',
+        '公网冒烟没通过',
+        '生产环境冒烟没通过',
+        '真机冒烟没通过',
+        '公网冒烟未PASS',
+        '没走线上验收通过',
       ].entries()) {
         addNote({
           bookId: 'work',
@@ -1216,7 +1224,16 @@ test('first-principles structural invariants: positive production acceptance, sa
             actor: 'self',
             kind: 'orca.item',
             label: '支付回归任务',
-            detail: 'Orca 事项 #202 (done) · 结单备注：尚未线上验收通过',
+            detail: 'Orca 事项 #202 (done) · 结单备注：线上冒烟未PASS',
+          }),
+          JSON.stringify({
+            time: '2026-12-26T15:08:00+08:00',
+            id: 'o-concessive-ok',
+            project: 'concessiveok',
+            actor: 'self',
+            kind: 'orca.item',
+            label: '支付双通道任务',
+            detail: 'Orca 事项 #203 (done) · 结单备注：不但线上验收通过而且公网冒烟通过',
           }),
         ].join('\n') + '\n',
         'utf8'
@@ -1230,11 +1247,12 @@ test('first-principles structural invariants: positive production acceptance, sa
         eventsFile: r4Events,
         nowMs,
       });
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 16; i++) {
         assert.equal(r4Brief.cards.find((c) => c.project === `neg${i}`).slot, 'progress', `neg${i} must stay progress`);
       }
       assert.equal(r4Brief.cards.find((c) => c.project === 'smokeneg').slot, 'progress');
       assert.equal(r4Brief.cards.find((c) => c.project === 'smokeok').slot, 'accepted');
+      assert.equal(r4Brief.cards.find((c) => c.project === 'concessiveok').slot, 'accepted');
 
       // 3) Merged rolled_back + blocked cards emit BOTH [已回滚] and [风险/阻塞] anchors
       const mixCards = r4Brief.cards.filter((c) => c.project === 'mixrisk');

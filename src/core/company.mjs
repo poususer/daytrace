@@ -72,9 +72,9 @@ const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?\s*百分点|倍|小时|分钟
 
 // Positive production-evidence boundary: verified facts & Orca done remarks require explicit online/production pass evidence AND zero non-prod/negation markers
 const NON_PROD_GUARD_RE =
-  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox)\b|(?:尚未|暂未|并未|未|没有|不|非)[^，。；\n]{0,8}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|发布)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
+  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox)\b|(?:尚未|暂未|并未|还没|未|没(?:有)?|无(?:法)?|非|不(?![仅但只单]))[^，。；\n]{0,8}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|PASS|发布)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
 const POSITIVE_PROD_ACCEPT_RE =
-  /(?:(?:线上|生产|公网|真机)[^，。；\n]{0,16}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟[^，。；\n]{0,8}(?:PASS|通过))|已上线验收)/i;
+  /(?:(?:线上|生产|公网|真机)[^，。；\n未没无非不]{0,16}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟[^，。；\n未没无非不]{0,8}(?:PASS|通过))|已上线验收)/i;
 const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
 const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
 
