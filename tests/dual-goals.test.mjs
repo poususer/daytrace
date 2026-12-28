@@ -1168,6 +1168,9 @@ test('first-principles structural invariants: positive production acceptance, sa
         '真机冒烟没通过',
         '公网冒烟未PASS',
         '没走线上验收通过',
+        '公网冒烟 not PASS',
+        '公网冒烟 not 通过',
+        '真机冒烟 NO PASS',
       ].entries()) {
         addNote({
           bookId: 'work',
@@ -1247,7 +1250,7 @@ test('first-principles structural invariants: positive production acceptance, sa
         eventsFile: r4Events,
         nowMs,
       });
-      for (let i = 0; i < 16; i++) {
+      for (let i = 0; i < 19; i++) {
         assert.equal(r4Brief.cards.find((c) => c.project === `neg${i}`).slot, 'progress', `neg${i} must stay progress`);
       }
       assert.equal(r4Brief.cards.find((c) => c.project === 'smokeneg').slot, 'progress');
