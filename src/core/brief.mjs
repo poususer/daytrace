@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_ADAPTERS, GIT_ADAPTER } from '../adapters/index.mjs';
-import { Ledger, readBookConfig } from './ledger.mjs';
+import { Ledger, readBookConfig, readSettings } from './ledger.mjs';
 import { canonicalPathKey, getDataRoot, getLedgerPath, normalizeFsPath } from './paths.mjs';
 import { isPathExcluded, sanitizeText } from './privacy.mjs';
 import { normalizeAudience, normalizeReader } from './reporter.mjs';
@@ -313,6 +313,16 @@ export function buildDraftBrief({
   maxBytes = DEFAULT_MAX_BYTES,
   nowMs = Date.now(),
 } = {}) {
+  const settings = readSettings(dataRoot);
+  if (settings.safeMode) {
+    const err = new Error(
+      'Safe mode is active (mode safe). External model briefs are paused; run "mode normal" to re-enable.'
+    );
+    err.code = 'SAFE_MODE_ACTIVE';
+    err.exitCode = 3;
+    throw err;
+  }
+
   const safeAudience = normalizeAudience(audience);
   const safeReader = normalizeReader(reader);
   if (safeAudience === 'personal') {

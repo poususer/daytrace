@@ -29,23 +29,36 @@ function escapeMarkdownText(text) {
     .trim();
 }
 
+function safeLstat(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Cannot inspect archive path safely: ${err.message}`, 3);
+  }
+}
+
 function resolveTrustedArchiveRoot(cfg, dataRoot) {
   const rawRoot = cfg.archive?.root ? String(cfg.archive.root).trim() : '';
   const root = rawRoot ? normalizeFsPath(rawRoot) : getArchivesRoot(dataRoot);
   if (!root) {
     throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Archive root directory is empty.', 2);
   }
-  // Reject UNC / network shares
   if (root.startsWith('\\\\') || root.startsWith('//')) {
     throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Network/UNC paths are not allowed for personal archives.', 3);
   }
-  // Reject symlinks/junctions if the path already exists
-  if (fs.existsSync(root)) {
-    const st = fs.lstatSync(root);
+  // Check every existing ancestor up to root itself for symlinks/junctions
+  const parsed = path.parse(root);
+  const relFromDrive = path.relative(parsed.root, root);
+  let cur = parsed.root;
+  for (const seg of relFromDrive.split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, seg);
+    const st = safeLstat(cur);
+    if (!st) break;
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new DaytraceError(
         'UNTRUSTED_ARCHIVE_ROOT',
-        'Archive root must be a local real directory (symlinks/junctions are refused).',
+        'Archive root and its ancestors must be real local directories (symlinks/junctions are refused).',
         3
       );
     }
@@ -53,24 +66,67 @@ function resolveTrustedArchiveRoot(cfg, dataRoot) {
   return root;
 }
 
+/**
+ * Inspects EVERY path component from baseRoot down to targetPath using lstatSync BEFORE any mkdir/read.
+ * Catches symlinks, Windows directory junctions, dangling symlinks, and multi-hardlink targets.
+ */
 function assertNoSymlinkInChain(baseRoot, targetPath) {
   const rel = path.relative(baseRoot, targetPath);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', 'Archive target escapes trusted root.', 3);
   }
+  const rootSt = safeLstat(baseRoot);
+  if (rootSt && (rootSt.isSymbolicLink() || !rootSt.isDirectory())) {
+    throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Archive root is not a real local directory.', 3);
+  }
+  const parts = rel.split(path.sep).filter(Boolean);
   let cur = baseRoot;
-  for (const part of rel.split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, part);
-    if (fs.existsSync(cur)) {
-      const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink()) {
-        throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Refusing symlink/junction in archive path: ${part}`, 3);
-      }
-      if (st.isFile() && st.nlink > 1) {
-        throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Refusing multi-hardlink target file: ${part}`, 3);
-      }
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const st = safeLstat(cur);
+    if (!st) continue;
+    if (st.isSymbolicLink()) {
+      throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Refusing symlink/junction in archive path: ${parts[i]}`, 3);
+    }
+    const isLeaf = i === parts.length - 1;
+    if (!isLeaf && !st.isDirectory()) {
+      throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Non-directory segment in archive path: ${parts[i]}`, 3);
+    }
+    if (isLeaf && st.isFile() && st.nlink > 1) {
+      throw new DaytraceError('UNTRUSTED_ARCHIVE_PATH', `Refusing multi-hardlink target file: ${parts[i]}`, 3);
     }
   }
+}
+
+function acquireArchiveLock(lockPath) {
+  ensurePrivateDir(path.dirname(lockPath));
+  const payload = JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n';
+  try {
+    fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      // Clear obviously stale lock (>2 minutes old)
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 120 * 1000) {
+          fs.rmSync(lockPath, { force: true });
+          fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          return () => fs.rmSync(lockPath, { force: true });
+        }
+      } catch {
+        // Fall through to busy error
+      }
+      throw new DaytraceError('ARCHIVE_LOCKED', 'Another archive write is currently in progress for this period.', 4);
+    }
+    throw err;
+  }
+  return () => {
+    try {
+      fs.rmSync(lockPath, { force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  };
 }
 
 function resolveArchivePeriod({ period = 'week', anchorDay = null, weekStart = 1, nowMs = Date.now() }) {
@@ -158,11 +214,16 @@ function buildPersonalArchiveData({
     weekStart: cfg.weekStart ?? 1,
     nowMs,
   });
+  const targetRelPath = path.join(safeBook, periodInfo.relPath);
+  const targetPath = path.join(archiveRoot, targetRelPath);
+
+  // Verify entire target path chain BEFORE any disk reads or directory creation!
+  assertNoSymlinkInChain(archiveRoot, targetPath);
+
   const { startMs, endMs } = rangeDaysMs(periodInfo.startDay, periodInfo.endDay);
   const effectiveEndMs = Math.min(endMs, nowMs + 1);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
 
-  // Ensure archive root itself is always excluded from any source scan
   const mergedPrivacy = {
     ...(cfg.privacy || {}),
     excludePaths: [...new Set([...(cfg.privacy?.excludePaths || []), archiveRoot])],
@@ -222,7 +283,7 @@ function buildPersonalArchiveData({
   for (const obs of [...live.observations, ...storedPendingObs]) {
     const k = `${obs.sourceId}::${obs.objectKey}`;
     if (suppressedKeys.has(k)) continue;
-    if (obs.actor === 'other') continue; // Do not log teammate deliverables in personal archive
+    if (obs.actor === 'other') continue;
     if (obs.kind === 'git.dirty') continue;
     const prev = mergedObs.get(k);
     if (!prev || (obs.eventAt || 0) >= (prev.eventAt || 0)) {
@@ -233,7 +294,6 @@ function buildPersonalArchiveData({
     (a, b) => (a.eventAt || 0) - (b.eventAt || 0) || String(a.objectKey).localeCompare(String(b.objectKey))
   );
 
-  // Deterministic Markdown rendering (NO volatile generation timestamp so re-running stays unchanged!)
   const lines = [];
   const titleLabel =
     periodInfo.period === 'week'
@@ -344,8 +404,6 @@ function buildPersonalArchiveData({
   }
 
   const markdown = lines.join('\n').trimEnd() + '\n';
-  const targetRelPath = path.join(safeBook, periodInfo.relPath);
-  const targetPath = path.join(archiveRoot, targetRelPath);
   const stateKey = archiveStateKey({
     bookId: safeBook,
     archiveRoot,
@@ -354,6 +412,7 @@ function buildPersonalArchiveData({
     endDay: periodInfo.endDay,
   });
   const statePath = path.join(getArchiveStateDir(dataRoot), `${stateKey}.json`);
+  const lockPath = path.join(getArchiveStateDir(dataRoot), `${stateKey}.lock`);
   const totalItems = facts.length + observations.length;
 
   return {
@@ -363,6 +422,7 @@ function buildPersonalArchiveData({
     targetRelPath,
     targetPath,
     statePath,
+    lockPath,
     stateKey,
     factCount: facts.length,
     observationCount: observations.length,
@@ -395,8 +455,9 @@ export function previewArchive({
     runScan,
     nowMs,
   });
+  // Path chain already verified by buildPersonalArchiveData before any read
   const state = readArchiveState(data.statePath);
-  const exists = fs.existsSync(data.targetPath);
+  const exists = Boolean(safeLstat(data.targetPath));
   let handEdited = false;
   if (exists && state?.fileHash) {
     const currentHash = sha256Hex(fs.readFileSync(data.targetPath, 'utf8'));
@@ -405,7 +466,6 @@ export function previewArchive({
     handEdited = true;
   }
 
-  // Strictly metadata only — NEVER return private Markdown body to model context!
   return {
     v: 1,
     kind: 'archive_preview',
@@ -459,71 +519,123 @@ export function writeArchive({
   });
 
   const relDisplay = data.targetRelPath.replace(/\\/g, '/');
-  const existingState = readArchiveState(data.statePath);
-  const fileExists = fs.existsSync(data.targetPath);
+  const releaseLock = acquireArchiveLock(data.lockPath);
 
-  // Never create an empty archive file on first run
-  if (data.totalItems === 0 && !fileExists) {
-    return {
-      v: 1,
-      kind: 'archive_write',
-      status: 'empty',
-      bookId: data.bookId,
-      period: data.periodInfo.period,
-      startDay: data.periodInfo.startDay,
-      endDay: data.periodInfo.endDay,
-      relPath: relDisplay,
-      factCount: 0,
-      observationCount: 0,
-      gaps: data.gaps,
-    };
-  }
+  try {
+    // Re-check symlink chain under lock BEFORE any mkdir or write!
+    assertNoSymlinkInChain(data.archiveRoot, data.targetPath);
 
-  ensurePrivateDir(data.archiveRoot);
-  ensurePrivateDir(path.dirname(data.targetPath));
-  assertNoSymlinkInChain(data.archiveRoot, data.targetPath);
+    const existingState = readArchiveState(data.statePath);
+    const fileExists = Boolean(safeLstat(data.targetPath));
 
-  const writeCandidate = (reason) => {
-    const shortHash = data.contentHash.slice(0, 8);
-    const parsed = path.parse(data.targetPath);
-    const candPath = path.join(parsed.dir, `${parsed.name}.candidate-${shortHash}${parsed.ext}`);
-    const candRel = path.relative(data.archiveRoot, candPath).replace(/\\/g, '/');
-    assertNoSymlinkInChain(data.archiveRoot, candPath);
-    if (!fs.existsSync(candPath)) {
-      fs.writeFileSync(candPath, data.markdown, { encoding: 'utf8', mode: 0o600 });
-    }
-    return {
-      v: 1,
-      kind: 'archive_write',
-      status: 'conflict',
-      reason,
-      bookId: data.bookId,
-      period: data.periodInfo.period,
-      startDay: data.periodInfo.startDay,
-      endDay: data.periodInfo.endDay,
-      relPath: relDisplay,
-      candidateRelPath: candRel,
-      factCount: data.factCount,
-      observationCount: data.observationCount,
-      gaps: data.gaps,
-    };
-  };
-
-  if (fileExists) {
-    const diskContent = fs.readFileSync(data.targetPath, 'utf8');
-    const diskHash = sha256Hex(diskContent);
-
-    // 1. Hand-edit or unknown pre-existing file -> NEVER overwrite original!
-    if (!existingState || diskHash !== existingState.fileHash) {
-      return writeCandidate(existingState ? 'hand_edited' : 'unknown_existing_file');
-    }
-
-    // 2. Identical content -> no-op (preserve mtime & bytes)
-    if (data.contentHash === existingState.contentHash) {
+    if (data.totalItems === 0 && !fileExists) {
       return {
         v: 1,
         kind: 'archive_write',
-        status: 'unchanged',
+        status: 'empty',
+        bookId: data.bookId,
+        period: data.periodInfo.period,
+        startDay: data.periodInfo.startDay,
+        endDay: data.periodInfo.endDay,
+        relPath: relDisplay,
+        factCount: 0,
+        observationCount: 0,
+        gaps: data.gaps,
+      };
+    }
+
+    ensurePrivateDir(data.archiveRoot);
+    ensurePrivateDir(path.dirname(data.targetPath));
+    assertNoSymlinkInChain(data.archiveRoot, data.targetPath);
+
+    const writeCandidate = (reason) => {
+      const shortHash = data.contentHash.slice(0, 8);
+      const parsed = path.parse(data.targetPath);
+      const candPath = path.join(parsed.dir, `${parsed.name}.candidate-${shortHash}${parsed.ext}`);
+      const candRel = path.relative(data.archiveRoot, candPath).replace(/\\/g, '/');
+      assertNoSymlinkInChain(data.archiveRoot, candPath);
+      if (!safeLstat(candPath)) {
+        fs.writeFileSync(candPath, data.markdown, { encoding: 'utf8', mode: 0o600 });
+      }
+      return {
+        v: 1,
+        kind: 'archive_write',
+        status: 'conflict',
+        reason,
+        bookId: data.bookId,
+        period: data.periodInfo.period,
+        startDay: data.periodInfo.startDay,
+        endDay: data.periodInfo.endDay,
+        relPath: relDisplay,
+        candidateRelPath: candRel,
+        factCount: data.factCount,
+        observationCount: data.observationCount,
+        gaps: data.gaps,
+      };
+    };
+
+    if (fileExists) {
+      const diskContent = fs.readFileSync(data.targetPath, 'utf8');
+      const diskHash = sha256Hex(diskContent);
+
+      if (!existingState || diskHash !== existingState.fileHash) {
+        return writeCandidate(existingState ? 'hand_edited' : 'unknown_existing_file');
+      }
+
+      if (data.contentHash === existingState.contentHash) {
+        return {
+          v: 1,
+          kind: 'archive_write',
+          status: 'unchanged',
+          bookId: data.bookId,
+          period: data.periodInfo.period,
+          startDay: data.periodInfo.startDay,
+          endDay: data.periodInfo.endDay,
+          relPath: relDisplay,
+          factCount: data.factCount,
+          observationCount: data.observationCount,
+          gaps: data.gaps,
+        };
+      }
+
+      if (data.gaps.length > 0 && data.totalItems < (existingState.totalItems || 0)) {
+        return writeCandidate('coverage_shrunk_with_gaps');
+      }
+
+      const tmpPath = `${data.targetPath}.tmp-${process.pid}-${Date.now()}`;
+      const bakPath = `${data.targetPath}.bak-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmpPath, data.markdown, { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.renameSync(data.targetPath, bakPath);
+        try {
+          fs.renameSync(tmpPath, data.targetPath);
+        } catch (err) {
+          if (fs.existsSync(bakPath) && !fs.existsSync(data.targetPath)) {
+            fs.renameSync(bakPath, data.targetPath);
+          }
+          throw err;
+        }
+        writeArchiveState(data.statePath, {
+          version: 1,
+          bookId: data.bookId,
+          period: data.periodInfo.period,
+          startDay: data.periodInfo.startDay,
+          endDay: data.periodInfo.endDay,
+          relPath: relDisplay,
+          contentHash: data.contentHash,
+          fileHash: data.contentHash,
+          totalItems: data.totalItems,
+          updatedAt: new Date(nowMs).toISOString(),
+        });
+        if (fs.existsSync(bakPath)) fs.rmSync(bakPath, { force: true });
+      } finally {
+        if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+      }
+
+      return {
+        v: 1,
+        kind: 'archive_write',
+        status: 'updated',
         bookId: data.bookId,
         period: data.periodInfo.period,
         startDay: data.periodInfo.startDay,
@@ -535,26 +647,14 @@ export function writeArchive({
       };
     }
 
-    // 3. Source failure causing coverage shrink -> protect existing archive!
-    if (data.gaps.length > 0 && data.totalItems < (existingState.totalItems || 0)) {
-      return writeCandidate('coverage_shrunk_with_gaps');
-    }
-
-    // 4. Safe atomic replacement with backup rollback
     const tmpPath = `${data.targetPath}.tmp-${process.pid}-${Date.now()}`;
-    const bakPath = `${data.targetPath}.bak-${process.pid}-${Date.now()}`;
     fs.writeFileSync(tmpPath, data.markdown, { encoding: 'utf8', mode: 0o600 });
     try {
-      fs.renameSync(data.targetPath, bakPath);
-      try {
-        fs.renameSync(tmpPath, data.targetPath);
-      } catch (err) {
-        // Restore backup on rename failure
-        if (fs.existsSync(bakPath) && !fs.existsSync(data.targetPath)) {
-          fs.renameSync(bakPath, data.targetPath);
-        }
-        throw err;
+      if (safeLstat(data.targetPath)) {
+        fs.rmSync(tmpPath, { force: true });
+        return writeCandidate('concurrent_file_appeared');
       }
+      fs.renameSync(tmpPath, data.targetPath);
       writeArchiveState(data.statePath, {
         version: 1,
         bookId: data.bookId,
@@ -567,7 +667,6 @@ export function writeArchive({
         totalItems: data.totalItems,
         updatedAt: new Date(nowMs).toISOString(),
       });
-      if (fs.existsSync(bakPath)) fs.rmSync(bakPath, { force: true });
     } finally {
       if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
     }
@@ -575,7 +674,7 @@ export function writeArchive({
     return {
       v: 1,
       kind: 'archive_write',
-      status: 'updated',
+      status: 'created',
       bookId: data.bookId,
       period: data.periodInfo.period,
       startDay: data.periodInfo.startDay,
@@ -585,46 +684,9 @@ export function writeArchive({
       observationCount: data.observationCount,
       gaps: data.gaps,
     };
-  }
-
-  // First-time creation: write temp file then atomic rename (wx guard)
-  const tmpPath = `${data.targetPath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmpPath, data.markdown, { encoding: 'utf8', mode: 0o600 });
-  try {
-    if (fs.existsSync(data.targetPath)) {
-      fs.rmSync(tmpPath, { force: true });
-      return writeCandidate('concurrent_file_appeared');
-    }
-    fs.renameSync(tmpPath, data.targetPath);
-    writeArchiveState(data.statePath, {
-      version: 1,
-      bookId: data.bookId,
-      period: data.periodInfo.period,
-      startDay: data.periodInfo.startDay,
-      endDay: data.periodInfo.endDay,
-      relPath: relDisplay,
-      contentHash: data.contentHash,
-      fileHash: data.contentHash,
-      totalItems: data.totalItems,
-      updatedAt: new Date(nowMs).toISOString(),
-    });
   } finally {
-    if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+    releaseLock();
   }
-
-  return {
-    v: 1,
-    kind: 'archive_write',
-    status: 'created',
-    bookId: data.bookId,
-    period: data.periodInfo.period,
-    startDay: data.periodInfo.startDay,
-    endDay: data.periodInfo.endDay,
-    relPath: relDisplay,
-    factCount: data.factCount,
-    observationCount: data.observationCount,
-    gaps: data.gaps,
-  };
 }
 
 export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period = null } = {}) {
@@ -641,7 +703,8 @@ export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period
       if (!st || st.bookId !== safeBook) continue;
       if (period && st.period !== period) continue;
       const targetPath = path.join(archiveRoot, st.relPath);
-      const exists = fs.existsSync(targetPath);
+      assertNoSymlinkInChain(archiveRoot, targetPath);
+      const exists = Boolean(safeLstat(targetPath));
       let handEdited = false;
       if (exists && st.fileHash) {
         handEdited = sha256Hex(fs.readFileSync(targetPath, 'utf8')) !== st.fileHash;

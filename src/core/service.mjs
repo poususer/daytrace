@@ -508,6 +508,13 @@ export function getDayView({
   }
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
+  if (safeView === 'shareable' && readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). Shareable model views are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
   const cfg = readBookConfig(resolvedBook, dataRoot);
   if (safeView === 'shareable' && (cfg.allowExternalExport === false || cfg.bookId === 'personal')) {
     throw new Error(
@@ -975,6 +982,13 @@ export function generateReport({
   }
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
+  if (format === 'pack' && readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). External model packs are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
   const cfg = readBookConfig(resolvedBook, dataRoot);
   if (
     (cfg.allowExternalExport === false || cfg.bookId === 'personal') &&

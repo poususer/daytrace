@@ -55,18 +55,31 @@ const REQUIRED_SLOTS = ['accepted', 'progress', 'riskNext'];
 const ALLOWED_TEMPLATE_KEYS = new Set(['v', 'id', 'sections', 'maxItems', 'maxChars']);
 const ALLOWED_SECTION_KEYS = new Set(['slot', 'title']);
 const FORBIDDEN_TEMPLATE_TITLE_RE =
-  /(?:全部完成|已全部上线|100%\s*完成|<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
+  /(?:全部完成|已全部上线|全量完成|100%\s*完成|百分之百完成|<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
 
-const COMMIT_PREFIX_RE = /^(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\([^)]*\))?!?:\s*/i;
-const INTERNAL_ID_RE = /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|(?<![A-Za-z0-9])#\d{2,}\b|\bc\d{1,3}\b/i;
+const COMMIT_PREFIX_ANYWHERE_RE =
+  /(?:^|[\s，。；：:（(])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\([^)]*\))?!?:\s*/i;
+const INTERNAL_ID_RE = /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|(?<![A-Za-z0-9])#\d{1,}\b|\bc\d{1,3}\b/i;
+const RELATIVE_CODE_PATH_RE =
+  /(?:^|[\s，。；：:（(])(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|kt|sql|json|yaml|yml|toml|sh|ps1|md)\b/i;
 const FILLER_PHRASE_RE =
   /^(?:持续推进(?:中)?|推进中|相关工作|日常开发|处理了?一些问题|优化了?一些(?:东西|内容)|做了?点改动|常规维护)$/i;
-const UNBACKED_ACCEPTED_RE = /(?:已(?:经)?(?:线上)?验收|已(?:经)?(?:全量)?上线|全面完成|正式上线|全部完成|已发版验收)/;
+const UNBACKED_ACCEPTED_RE =
+  /(?:已(?:经)?(?:线上)?验收|已(?:经)?(?:全量|正式|成功|顺利)?上线|成功上线|顺利上线|正式上线|完成上线|已发布上线|通过验收|线上生效|全面完成|全部完成|已发版验收)/;
 const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|倍|小时|人天|天|ms|毫秒|秒)/gi;
-const LOCAL_ONLY_QUALIFIER_RE = /(?:仅本地|本机|小样|小文件|本地单测|尚未上线|未发灰度|未上线|未验证|测试环境)/;
+const CN_METRIC_CLAIM_RE = /百分之[零一二三四五六七八九十百千万\d]+/g;
+
+const NON_PROD_OR_NEGATIVE_RE =
+  /(?:仅本地|本机|小样|小文件|本地单测|尚未上线|未发灰度|未上线|未验证|未通过|不通过|失败|待修复|待验收|待部署|尚未部署|未部署|测试环境|开发环境|预发环境|灰度环境|staging|dev\s*环境)/i;
+const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
+const BLOCKER_RE = /(?:阻塞|故障|异常|超时|暂停|未通过|失败)/i;
 const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
 const PRAGMATIC_ORCA_ACCEPT_RE =
-  /(?:线上.*(?:验收|通过|冒烟.*(?:PASS|通过))|公网冒烟.*(?:PASS|通过)|真机冒烟.*(?:PASS|通过)|已上线验收|验收通过)/i;
+  /(?:线上.*(?:验收通过|已验收|已验证通过|已通过|冒烟.*(?:PASS|通过))|公网冒烟.*(?:PASS|通过)|真机冒烟.*(?:PASS|通过)|已上线验收|验收通过)/i;
+
+function normalizeForCheck(str) {
+  return String(str || '').normalize('NFKC');
+}
 
 function cleanSafe(text, privacy, maxLength = 240) {
   return sanitizeText(text || '', {
@@ -77,6 +90,20 @@ function cleanSafe(text, privacy, maxLength = 240) {
   }).text;
 }
 
+function stripInternalMetaPhrases(text) {
+  return String(text || '')
+    .replace(/Orca\s*事项\s*#\d+\s*\([^)]*\)\s*(?:·\s*)?/gi, '')
+    .replace(/PR:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\s*(?:·\s*)?/gi, '')
+    .replace(/\d+\s*次子派单\s*(?:·\s*)?/g, '')
+    .replace(/结单备注:\s*/g, '')
+    .replace(/(?<![A-Za-z0-9])#\d+\b/g, '')
+    .replace(/\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b/gi, '')
+    .replace(/\s*·\s*$/g, '')
+    .replace(/^\s*·\s*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str), 'utf8').digest('hex');
 }
@@ -84,6 +111,17 @@ function sha256Hex(str) {
 function isBotOrGenericProject(name) {
   const n = String(name || '').trim().toLowerCase();
   return !n || n === 'general' || n === '通用' || n === 'orca' || n.startsWith('orca:');
+}
+
+function checkSafeModeGuard(dataRoot, allowInSafeMode = false) {
+  const settings = readSettings(dataRoot);
+  if (settings.safeMode && !allowInSafeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). Model drafting, template changes, and archive writes are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
 }
 
 export function validateTemplate(raw) {
@@ -98,7 +136,10 @@ export function validateTemplate(raw) {
   if (raw.v !== 1) {
     throw new DaytraceError('INVALID_TEMPLATE', `Unsupported template version "${raw.v}". Expected 1.`, 2);
   }
-  const id = String(raw.id || '').trim();
+  if (typeof raw.id !== 'string') {
+    throw new DaytraceError('INVALID_TEMPLATE', 'Template id must be a string.', 2);
+  }
+  const id = raw.id.trim();
   if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(id)) {
     throw new DaytraceError(
       'INVALID_TEMPLATE',
@@ -126,19 +167,29 @@ export function validateTemplate(raw) {
         });
       }
     }
-    const slot = String(sec.slot || '').trim();
+    if (typeof sec.slot !== 'string' || typeof sec.title !== 'string') {
+      throw new DaytraceError('INVALID_TEMPLATE', 'Template section slot and title must be strings.', 2);
+    }
+    const slot = sec.slot.trim();
     if (!REQUIRED_SLOTS.includes(slot) || seenSlots.has(slot)) {
       throw new DaytraceError('INVALID_TEMPLATE', `Invalid or duplicate section slot "${sec.slot}".`, 2);
     }
     seenSlots.add(slot);
-    const title = String(sec.title || '').trim();
-    if (!title || title.length > 24 || /[\r\n]/.test(title) || FORBIDDEN_TEMPLATE_TITLE_RE.test(title)) {
+    const title = sec.title.trim();
+    const normTitle = normalizeForCheck(title);
+    if (!title || title.length > 24 || /[\r\n]/.test(title) || FORBIDDEN_TEMPLATE_TITLE_RE.test(normTitle)) {
       throw new DaytraceError('INVALID_TEMPLATE', `Invalid or unsafe section title "${sec.title}".`, 2);
     }
     normalizedSections.push({ slot, title });
   }
-  const maxItems = raw.maxItems !== undefined ? Number(raw.maxItems) : 8;
-  const maxChars = raw.maxChars !== undefined ? Number(raw.maxChars) : 1200;
+  if (raw.maxItems !== undefined && typeof raw.maxItems !== 'number') {
+    throw new DaytraceError('INVALID_TEMPLATE', 'Template maxItems must be an integer number.', 2);
+  }
+  if (raw.maxChars !== undefined && typeof raw.maxChars !== 'number') {
+    throw new DaytraceError('INVALID_TEMPLATE', 'Template maxChars must be an integer number.', 2);
+  }
+  const maxItems = raw.maxItems !== undefined ? raw.maxItems : 8;
+  const maxChars = raw.maxChars !== undefined ? raw.maxChars : 1200;
   if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 20) {
     throw new DaytraceError('INVALID_TEMPLATE', 'Template maxItems must be an integer between 1 and 20.', 2);
   }
@@ -225,6 +276,7 @@ export function checkTemplateFile(filePath) {
 }
 
 export function importTemplateFile(filePath, dataRoot = getDataRoot()) {
+  checkSafeModeGuard(dataRoot, false);
   const { template, digest } = checkTemplateFile(filePath);
   if (template.id === DEFAULT_TEMPLATE.id) {
     throw new DaytraceError('INVALID_TEMPLATE', `Cannot overwrite built-in template "${DEFAULT_TEMPLATE.id}".`, 2);
@@ -237,6 +289,7 @@ export function importTemplateFile(filePath, dataRoot = getDataRoot()) {
 }
 
 export function setDefaultCompanyTemplate({ bookId, dataRoot = getDataRoot(), templateId }) {
+  checkSafeModeGuard(dataRoot, false);
   const targetId = templateId === 'reset' || !templateId ? DEFAULT_TEMPLATE.id : String(templateId).trim();
   const { template, digest } = loadTemplate(targetId, dataRoot);
   const cfg = readBookConfig(bookId, dataRoot);
@@ -246,6 +299,7 @@ export function setDefaultCompanyTemplate({ bookId, dataRoot = getDataRoot(), te
 }
 
 export function updateCompanyRepoAllowlist({ bookId, dataRoot = getDataRoot(), repoPath, action }) {
+  checkSafeModeGuard(dataRoot, false);
   const normalized = normalizeFsPath(repoPath);
   if (!normalized) throw new DaytraceError('INVALID_ARGUMENT', 'Repository path is required.', 2);
   const cfg = readBookConfig(bookId, dataRoot);
@@ -266,18 +320,18 @@ export function updateCompanyRepoAllowlist({ bookId, dataRoot = getDataRoot(), r
 }
 
 function classifyFactCard(fact) {
-  const combined = `${fact.summary || ''} ${fact.qualifier || ''}`;
+  const combined = normalizeForCheck(`${fact.summary || ''} ${fact.qualifier || ''}`);
   if (fact.stage === 'rolled_back' || fact.stage === 'blocked' || ROLLBACK_OR_BLOCK_RE.test(combined)) {
     return {
       slot: 'riskNext',
-      maxStatus: fact.stage === 'rolled_back' ? 'rolled_back' : 'blocked',
+      maxStatus: fact.stage === 'rolled_back' || ROLLBACK_RE.test(combined) ? 'rolled_back' : 'blocked',
       mustKeep: true,
     };
   }
   if (fact.source_type === 'manual_accept_v1') {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
-  if (fact.stage === 'verified' && !LOCAL_ONLY_QUALIFIER_RE.test(combined)) {
+  if (fact.stage === 'verified' && !NON_PROD_OR_NEGATIVE_RE.test(combined)) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
   if (fact.stage === 'verified') {
@@ -290,20 +344,20 @@ function classifyFactCard(fact) {
 }
 
 function classifyEvidenceCard(obs) {
-  const combined = `${obs.label || ''} ${obs.detail || ''}`;
+  const combined = normalizeForCheck(`${obs.label || ''} ${obs.detail || ''}`);
   if (ROLLBACK_OR_BLOCK_RE.test(combined)) {
     return {
       slot: 'riskNext',
-      maxStatus: /回滚|撤回|revert/i.test(combined) ? 'rolled_back' : 'blocked',
+      maxStatus: ROLLBACK_RE.test(combined) ? 'rolled_back' : 'blocked',
       mustKeep: true,
     };
   }
-  // Pragmatic acceptance rule: Orca done item with explicit online/production acceptance remarks
+  // Pragmatic acceptance rule: Orca done item with positive online/production acceptance remarks and zero negation/non-prod limits
   if (
     obs.kind === 'orca.item' &&
     /\(done\)/i.test(obs.detail || '') &&
     PRAGMATIC_ORCA_ACCEPT_RE.test(obs.detail || '') &&
-    !LOCAL_ONLY_QUALIFIER_RE.test(combined)
+    !NON_PROD_OR_NEGATIVE_RE.test(combined)
   ) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
@@ -333,17 +387,6 @@ function matchesProjectScope(item, scopeProject) {
     .filter(Boolean)
     .map((x) => String(x).trim().toLowerCase());
   return names.some((n) => targets.includes(n));
-}
-
-function checkSafeModeGuard(dataRoot, allowInSafeMode = false) {
-  const settings = readSettings(dataRoot);
-  if (settings.safeMode && !allowInSafeMode) {
-    throw new DaytraceError(
-      'SAFE_MODE_ACTIVE',
-      'Safe mode is active (mode safe). Model drafting, templates, and archive writes are paused; run "mode normal" to re-enable.',
-      3
-    );
-  }
 }
 
 export function buildCompanyBrief({
@@ -424,7 +467,6 @@ export function buildCompanyBrief({
   let factStartDay;
   let factEndDay;
 
-  // Company profile MUST fail closed if an existing ledger is unreadable (cannot verify tombstones/retractions)
   let ledger = null;
   if (ledgerExists) {
     try {
@@ -582,13 +624,40 @@ export function buildCompanyBrief({
       })
     : { observations: [], gaps: [] };
 
-  // Optional allowlist filter when user explicitly populated company.repoAllowlist (default empty = blacklist mode)
+  const ledgerProjById = new Map();
+  const ledgerProjByName = new Map();
+  const ledgerProjByCanonical = new Map();
+  for (const p of ledgerProjects) {
+    ledgerProjById.set(p.id, p);
+    if (p.canonical_key) ledgerProjByCanonical.set(p.canonical_key, p);
+    if (p.name) ledgerProjByName.set(p.name.toLowerCase(), p);
+  }
+
+  // Optional allowlist filter applied consistently across ALL sources (git, events-file, orca, etc.) when configured
   const allowlistKeys = new Set(
     [...(cfg.company?.repoAllowlist || []), ...repos.map(normalizeFsPath)]
       .map((r) => canonicalPathKey(r))
       .filter(Boolean)
   );
   const enforceAllowlist = (cfg.company?.repoAllowlist || []).length > 0;
+
+  const isObservationAllowlisted = (obs) => {
+    if (!enforceAllowlist) return true;
+    const rawRoot = obs.projectRoot || obs.project_root || null;
+    if (rawRoot) {
+      const key = canonicalPathKey(rawRoot);
+      return Boolean(key && allowlistKeys.has(key));
+    }
+    const matched =
+      (obs.project_id && ledgerProjById.get(obs.project_id)) ||
+      (obs.projectName && ledgerProjByName.get(String(obs.projectName).toLowerCase())) ||
+      null;
+    if (matched?.canonical_key && allowlistKeys.has(matched.canonical_key)) {
+      return true;
+    }
+    // Root-less non-git observation cannot prove membership in an explicit repo allowlist
+    return false;
+  };
 
   const mergedObsMap = new Map();
   let matchedLiveScopedProject = false;
@@ -600,18 +669,12 @@ export function buildCompanyBrief({
     if (!matchesProjectScope(obs, scopedProject)) continue;
     if (scopedFromLiveOnly) matchedLiveScopedProject = true;
 
-    // Never attribute teammate or unknown-author commits to user deliverables in company profile
     if (obs.actor !== 'self') {
       excludedNonSelfCount++;
       continue;
     }
-    // Drop git.dirty noise from company deliverables (uncommitted local scratch is not deliverable)
     if (obs.kind === 'git.dirty') continue;
-    // Optional repo allowlist enforcement when configured
-    if (enforceAllowlist && obs.adapter === 'git') {
-      const obsKey = obs.projectRoot ? canonicalPathKey(obs.projectRoot) : '';
-      if (!obsKey || !allowlistKeys.has(obsKey)) continue;
-    }
+    if (!isObservationAllowlisted(obs)) continue;
 
     const prev = mergedObsMap.get(k);
     if (!prev || (obs.eventAt || 0) >= (prev.eventAt || 0)) {
@@ -652,15 +715,6 @@ export function buildCompanyBrief({
       confirmedFacts = confirmedFacts.filter((f) => f.effective_day === todayDay);
       windowInfo = { mode: 'calendar_day', startDay: todayDay, endDay: todayDay };
     }
-  }
-
-  const ledgerProjById = new Map();
-  const ledgerProjByName = new Map();
-  const ledgerProjByCanonical = new Map();
-  for (const p of ledgerProjects) {
-    ledgerProjById.set(p.id, p);
-    if (p.canonical_key) ledgerProjByCanonical.set(p.canonical_key, p);
-    if (p.name) ledgerProjByName.set(p.name.toLowerCase(), p);
   }
 
   const resolvePublicSubject = (item) => {
@@ -706,7 +760,6 @@ export function buildCompanyBrief({
     safeProjectScope = cleanSafe(rawScopeSubject, cfg.privacy, 100) || null;
   }
 
-  // Build candidate cards: confirmed facts first (rollbacks -> accepted -> newest), then live evidence
   const rawCards = [];
 
   const sortedFacts = [...confirmedFacts].sort((a, b) => {
@@ -722,8 +775,14 @@ export function buildCompanyBrief({
   for (const f of sortedFacts) {
     const cls = classifyFactCard(f);
     const { subject, projectKey } = resolvePublicSubject(f);
-    const summary = cleanSafe(sanitizeTitle(f.summary, { maxLength: 320, redactPatterns: cfg.privacy?.redactPatterns }), cfg.privacy, 320);
+    const summary = cleanSafe(
+      stripInternalMetaPhrases(sanitizeTitle(f.summary, { maxLength: 320, redactPatterns: cfg.privacy?.redactPatterns })),
+      cfg.privacy,
+      320
+    );
     if (!summary) continue;
+    const rawQual = f.qualifier ? stripInternalMetaPhrases(cleanSafe(f.qualifier, cfg.privacy, 0)) : null;
+    const rawNext = f.next_step ? stripInternalMetaPhrases(cleanSafe(f.next_step, cfg.privacy, 200)) : null;
     rawCards.push({
       origin: 'fact',
       workKey: f.work_item_id || null,
@@ -736,8 +795,8 @@ export function buildCompanyBrief({
       maxStatus: cls.maxStatus,
       mustKeep: cls.mustKeep,
       summary,
-      qualifier: f.qualifier ? cleanSafe(f.qualifier, cfg.privacy, 0) : null,
-      nextStep: f.next_step ? cleanSafe(f.next_step, cfg.privacy, 200) : null,
+      qualifier: rawQual || null,
+      nextStep: rawNext || null,
     });
   }
 
@@ -756,11 +815,19 @@ export function buildCompanyBrief({
   for (const obs of sortedObs) {
     const cls = classifyEvidenceCard(obs);
     const { subject, projectKey } = resolvePublicSubject(obs);
-    const label = cleanSafe(sanitizeTitle(obs.label, { maxLength: 200, redactPatterns: cfg.privacy?.redactPatterns }), cfg.privacy, 200);
+    const label = cleanSafe(
+      stripInternalMetaPhrases(sanitizeTitle(obs.label, { maxLength: 200, redactPatterns: cfg.privacy?.redactPatterns })),
+      cfg.privacy,
+      200
+    );
     if (!label) continue;
-    const detail = obs.detail
-      ? cleanSafe(sanitizeTitle(obs.detail, { maxLength: 180, redactPatterns: cfg.privacy?.redactPatterns }), cfg.privacy, 180)
-      : null;
+    let safeQual = null;
+    if (obs.detail && /结单备注:|超时|本地|灰度|回滚|阻塞|未通过|失败/.test(obs.detail)) {
+      const cleanedDetail = stripInternalMetaPhrases(
+        cleanSafe(sanitizeTitle(obs.detail, { maxLength: 180, redactPatterns: cfg.privacy?.redactPatterns }), cfg.privacy, 180)
+      );
+      if (cleanedDetail) safeQual = cleanedDetail;
+    }
     rawCards.push({
       origin: 'evidence',
       workKey: null,
@@ -773,7 +840,7 @@ export function buildCompanyBrief({
       maxStatus: cls.maxStatus,
       mustKeep: cls.mustKeep,
       summary: label,
-      qualifier: detail && /结单备注:|超时|本地|灰度|回滚|阻塞/.test(detail) ? detail : null,
+      qualifier: safeQual,
       nextStep: null,
     });
   }
@@ -801,7 +868,6 @@ export function buildCompanyBrief({
     capabilities: ['compose'],
   };
 
-  // Enforce fixed envelope budget
   if (Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
     while (baseBrief.coverage.gaps.length > 0 && Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
       baseBrief.coverage.gaps.pop();
@@ -837,6 +903,14 @@ export function buildCompanyBrief({
     baseBrief.cards.push(card);
     if (Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
       baseBrief.cards.pop();
+      // NEVER silently drop a mustKeep rollback/blocker card — fail closed so risks cannot vanish
+      if (item.mustKeep) {
+        throw new DaytraceError(
+          'MUST_KEEP_BUDGET_OVERFLOW',
+          `High-risk/rollback card "${item.summary.slice(0, 40)}" does not fit inside --max-bytes (${budget}B); increase --max-bytes so risks are never hidden.`,
+          2
+        );
+      }
       if (item.workKey) droppedWorkKeys.add(item.workKey);
       baseBrief.coverage.truncatedCards++;
       continue;
@@ -846,6 +920,13 @@ export function buildCompanyBrief({
 
   while (baseBrief.cards.length > 0 && Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
     const popped = baseBrief.cards.pop();
+    if (popped.mustKeep) {
+      throw new DaytraceError(
+        'MUST_KEEP_BUDGET_OVERFLOW',
+        `High-risk/rollback items exceed --max-bytes (${budget}B); increase --max-bytes.`,
+        2
+      );
+    }
     baseBrief.coverage.truncatedCards++;
     if (popped.workKey) {
       for (let i = baseBrief.cards.length - 1; i >= 0; i--) {
@@ -857,7 +938,6 @@ export function buildCompanyBrief({
     }
   }
 
-  // Compute deterministic digest (excludes volatile asOf only? No: binds window, scope, template, rules, cards, gaps)
   const digestPayload = {
     ruleVersion: RULE_VERSION,
     period,
@@ -871,7 +951,6 @@ export function buildCompanyBrief({
   };
   baseBrief.digest = sha256Hex(JSON.stringify(digestPayload));
 
-  // Strip internal projectKey/workKey from model-facing output? Keep opaque hash keys for merge check while hiding raw IDs!
   const publicCards = baseBrief.cards.map((c) => ({
     ref: c.ref,
     project: c.project,
@@ -900,12 +979,16 @@ export function buildCompanyBrief({
 }
 
 function extractNumbers(text) {
+  const norm = normalizeForCheck(text);
   const found = new Set();
-  const str = String(text || '');
   METRIC_CLAIM_RE.lastIndex = 0;
   let m;
-  while ((m = METRIC_CLAIM_RE.exec(str)) !== null) {
+  while ((m = METRIC_CLAIM_RE.exec(norm)) !== null) {
     found.add(`${m[1]}${m[2].toLowerCase()}`);
+  }
+  CN_METRIC_CLAIM_RE.lastIndex = 0;
+  while ((m = CN_METRIC_CLAIM_RE.exec(norm)) !== null) {
+    found.add(m[0]);
   }
   return found;
 }
@@ -925,25 +1008,7 @@ function buildNotices(brief) {
   return notices;
 }
 
-function renderTemplateSections({ groupedBySlot, template, audience, period }) {
-  const totalItems =
-    groupedBySlot.accepted.length + groupedBySlot.progress.length + groupedBySlot.riskNext.length;
-  if (totalItems === 0) {
-    return '目前授权范围内没有查到可汇报记录。';
-  }
-
-  const maxTotal = Math.min(template.maxItems, period === 'day' ? 5 : template.maxItems);
-  // Priority allocation: riskNext first, then accepted, then progress
-  const kept = { accepted: [], progress: [], riskNext: [] };
-  let remaining = maxTotal;
-  for (const slot of ['riskNext', 'accepted', 'progress']) {
-    for (const line of groupedBySlot[slot]) {
-      if (remaining <= 0) break;
-      kept[slot].push(line);
-      remaining--;
-    }
-  }
-
+function formatSectionsText(kept, template, audience) {
   const emptyPlaceholder = {
     accepted: '暂无验收记录。',
     progress: '暂无其他推进记录。',
@@ -970,25 +1035,67 @@ function renderTemplateSections({ groupedBySlot, template, audience, period }) {
     }
     parts.push('');
   }
+  return parts.join('\n').trim();
+}
 
-  let body = parts.join('\n').trim();
-  if (body.length > template.maxChars) {
-    // Drop lowest-priority progress items until within maxChars without cutting qualifiers mid-sentence
-    while (kept.progress.length > 0 && body.length > template.maxChars) {
-      kept.progress.pop();
-      body = renderTemplateSections({
-        groupedBySlot: kept,
-        template: { ...template, maxChars: Number.MAX_SAFE_INTEGER },
-        audience,
-        period,
-      });
+function renderTemplateSections({ groupedBySlot, template, audience, period, strict = true }) {
+  const totalItems =
+    groupedBySlot.accepted.length + groupedBySlot.progress.length + groupedBySlot.riskNext.length;
+  if (totalItems === 0) {
+    return { ok: true, body: '目前授权范围内没有查到可汇报记录。' };
+  }
+
+  const maxTotal = Math.min(template.maxItems, period === 'day' ? 5 : template.maxItems);
+  // NEVER silently drop riskNext items when maxItems is too small
+  if (groupedBySlot.riskNext.length > maxTotal) {
+    if (strict) {
+      return {
+        ok: false,
+        code: 'TEMPLATE_MAX_ITEMS_EXCEEDED',
+        message: `Risk/rollback items (${groupedBySlot.riskNext.length}) exceed template maxItems (${maxTotal}); refusing to hide risks.`,
+      };
     }
   }
-  return body;
+
+  const kept = { accepted: [], progress: [], riskNext: [] };
+  let remaining = maxTotal;
+  for (const slot of ['riskNext', 'accepted', 'progress']) {
+    for (const line of groupedBySlot[slot]) {
+      if (remaining <= 0) break;
+      kept[slot].push(line);
+      remaining--;
+    }
+  }
+
+  let body = formatSectionsText(kept, template, audience);
+
+  // Enforce hard maxChars ceiling: drop optional progress first, then accepted, NEVER drop riskNext
+  while (kept.progress.length > 0 && body.length > template.maxChars) {
+    kept.progress.pop();
+    body = formatSectionsText(kept, template, audience);
+  }
+  while (kept.accepted.length > 0 && body.length > template.maxChars) {
+    kept.accepted.pop();
+    body = formatSectionsText(kept, template, audience);
+  }
+
+  if (body.length > template.maxChars) {
+    if (strict) {
+      return {
+        ok: false,
+        code: 'TEMPLATE_MAX_CHARS_EXCEEDED',
+        message: `Rendered body (${body.length} chars) exceeds template maxChars (${template.maxChars}) even after dropping optional items.`,
+      };
+    }
+    // Non-strict fallback: truncate cleanly only if needed
+    body = body.slice(0, Math.max(0, template.maxChars - 1)) + '…';
+  }
+
+  return { ok: true, body };
 }
 
 function stripCommitPrefix(text) {
-  return String(text || '').replace(COMMIT_PREFIX_RE, '').trim();
+  return String(text || '').replace(COMMIT_PREFIX_ANYWHERE_RE, '').trim();
 }
 
 export function buildDeterministicCompanyFallback(brief, template, privacy) {
@@ -997,7 +1104,7 @@ export function buildDeterministicCompanyFallback(brief, template, privacy) {
 
   for (const card of brief.cards) {
     const cleanObj = card.project ? `${card.project}：` : '';
-    const cleanSum = cleanSafe(stripCommitPrefix(card.summary), privacy, 90);
+    const cleanSum = cleanSafe(stripInternalMetaPhrases(stripCommitPrefix(card.summary)), privacy, 90);
     if (!cleanSum) continue;
     const dedupKey = `${card.slot}:${cleanObj}${cleanSum}`;
     if (seenSummaries.has(dedupKey)) continue;
@@ -1007,17 +1114,19 @@ export function buildDeterministicCompanyFallback(brief, template, privacy) {
     if (card.slot === 'progress' && card.maxStatus === 'committed') {
       statusHint = '（已提交代码，待验证）';
     }
-    const qual = card.qualifier ? `；${cleanSafe(card.qualifier, privacy, 0)}` : '';
-    const next = card.nextStep ? `；下一步：${cleanSafe(card.nextStep, privacy, 100)}` : '';
+    const qual = card.qualifier ? `；${cleanSafe(stripInternalMetaPhrases(card.qualifier), privacy, 0)}` : '';
+    const next = card.nextStep ? `；下一步：${cleanSafe(stripInternalMetaPhrases(card.nextStep), privacy, 100)}` : '';
     grouped[card.slot].push(`${cleanObj}${cleanSum}${statusHint}${qual}${next}`);
   }
 
-  return renderTemplateSections({
+  const rendered = renderTemplateSections({
     groupedBySlot: grouped,
     template,
     audience: brief.audience,
     period: brief.period,
+    strict: false,
   });
+  return rendered.body;
 }
 
 export function composeCompanyReport({
@@ -1052,14 +1161,14 @@ export function composeCompanyReport({
   if (!Number.isFinite(propAsOfMs)) {
     throw new DaytraceError('INVALID_PROPOSAL', 'Proposal is missing a valid ISO "asOf" timestamp.', 2);
   }
-  if (propAsOfMs > nowMs + 60 * 1000) {
+  // Strict non-future check (matches contract)
+  if (propAsOfMs > nowMs) {
     throw new DaytraceError('STALE_PROPOSAL', 'Proposal "asOf" timestamp is in the future.', 4);
   }
   if (nowMs - propAsOfMs > MAX_PROPOSAL_AGE_MS) {
     throw new DaytraceError('STALE_PROPOSAL', 'Proposal is older than 10 minutes; regenerate brief first.', 4);
   }
 
-  // Re-run read-only company brief at proposal.asOf to verify zero drift/retraction/permission change
   const { brief, _internal } = buildCompanyBrief({
     bookId,
     dataRoot,
@@ -1104,6 +1213,24 @@ export function composeCompanyReport({
     };
   }
 
+  // Non-empty brief with empty proposal MUST be rejected (cannot report "no records" when reportable cards exist)
+  if (proposal.items.length === 0) {
+    return {
+      status: 'rejected',
+      body: null,
+      fallbackBody,
+      notices,
+      issues: [
+        {
+          index: -1,
+          code: 'EMPTY_PROPOSAL',
+          message: 'Brief contains reportable cards; proposal items cannot be empty.',
+        },
+      ],
+      capabilities: ['retry', 'use_fallback'],
+    };
+  }
+
   const issues = [];
   const coveredRefs = new Set();
   const grouped = { accepted: [], progress: [], riskNext: [] };
@@ -1133,14 +1260,12 @@ export function composeCompanyReport({
     }
     if (invalidRef) continue;
 
-    // Cross-project merge guard
     const projectKeys = new Set(cards.map((c) => c.projectKey).filter(Boolean));
     if (projectKeys.size > 1) {
       issues.push({ index: i, code: 'CROSS_PROJECT_MERGE', message: 'Cannot merge cards from different projects.' });
       continue;
     }
 
-    // Incompatible slot merge guard (cannot merge accepted with riskNext or progress)
     const slots = new Set(cards.map((c) => c.slot));
     if (slots.size > 1 && !(slots.size === 2 && slots.has('progress') && slots.has('riskNext'))) {
       issues.push({
@@ -1150,11 +1275,14 @@ export function composeCompanyReport({
       });
       continue;
     }
-    // If progress + riskNext merged together (e.g. same work item committed then rolled back), slot is ALWAYS riskNext!
     const finalSlot = slots.has('riskNext') ? 'riskNext' : slots.has('accepted') ? 'accepted' : 'progress';
 
-    const rawObj = String(item.object || '').trim();
-    const rawChange = String(item.change || '').trim();
+    if (typeof item.object !== 'string' || typeof item.change !== 'string') {
+      issues.push({ index: i, code: 'INVALID_ITEM', message: 'object and change must be strings.' });
+      continue;
+    }
+    const rawObj = item.object.trim();
+    const rawChange = item.change.trim();
     if (/[\r\n]/.test(rawObj) || /[\r\n]/.test(rawChange)) {
       issues.push({ index: i, code: 'MULTILINE_DISALLOWED', message: 'object and change must be single-line phrases.' });
       continue;
@@ -1168,21 +1296,32 @@ export function composeCompanyReport({
       continue;
     }
 
-    const combinedProposal = `${rawObj} ${rawChange}`;
-    if (COMMIT_PREFIX_RE.test(rawChange) || COMMIT_PREFIX_RE.test(rawObj)) {
+    const normObj = normalizeForCheck(rawObj);
+    const normChange = normalizeForCheck(rawChange);
+    const normCombined = `${normObj} ${normChange}`;
+    const fillerCandidate = normChange.replace(/[。！!？?，,；;]+$/g, '').trim();
+
+    if (COMMIT_PREFIX_ANYWHERE_RE.test(normChange) || COMMIT_PREFIX_ANYWHERE_RE.test(normObj)) {
       issues.push({ index: i, code: 'RAW_COMMIT_PREFIX', message: 'Translate commit prefixes into plain language.' });
       continue;
     }
-    if (INTERNAL_ID_RE.test(combinedProposal)) {
+    if (INTERNAL_ID_RE.test(normCombined)) {
       issues.push({ index: i, code: 'INTERNAL_ID_LEAK', message: 'Do not include internal IDs or refs in report text.' });
       continue;
     }
-    if (FILLER_PHRASE_RE.test(rawChange)) {
+    if (RELATIVE_CODE_PATH_RE.test(normCombined)) {
+      issues.push({
+        index: i,
+        code: 'PRIVACY_VIOLATION',
+        message: 'Do not expose source code file paths in manager reports.',
+      });
+      continue;
+    }
+    if (FILLER_PHRASE_RE.test(fillerCandidate)) {
       issues.push({ index: i, code: 'EMPTY_FILLER', message: 'Avoid generic filler phrases; state the concrete change.' });
       continue;
     }
 
-    // Privacy & path check: ensure cleaning doesn't reveal stripped paths/secrets
     const objSan = sanitizeText(rawObj, {
       maxLength: 40,
       redactPatterns: _internal.privacy.redactPatterns || [],
@@ -1200,8 +1339,7 @@ export function composeCompanyReport({
       continue;
     }
 
-    // Status inflation guard: cannot claim accepted/shipped unless slot === 'accepted'
-    if (finalSlot !== 'accepted' && UNBACKED_ACCEPTED_RE.test(combinedProposal)) {
+    if (finalSlot !== 'accepted' && UNBACKED_ACCEPTED_RE.test(normCombined)) {
       issues.push({
         index: i,
         code: 'UNBACKED_STATUS_CLAIM',
@@ -1210,10 +1348,9 @@ export function composeCompanyReport({
       continue;
     }
 
-    // Metric fabrication guard: any %/倍/小时 number in proposal must appear in cited cards
     const citedText = cards.map((c) => `${c.summary} ${c.qualifier || ''} ${c.nextStep || ''}`).join(' ');
     const citedNums = extractNumbers(citedText);
-    const propNums = extractNumbers(combinedProposal);
+    const propNums = extractNumbers(normCombined);
     let fabricatedMetric = null;
     for (const num of propNums) {
       if (!citedNums.has(num)) {
@@ -1230,11 +1367,30 @@ export function composeCompanyReport({
       continue;
     }
 
+    // Must-keep risk semantics guard: rollback/blocker cards cannot be whitewashed into positive prose
+    const hasRollbackCard = cards.some((c) => c.maxStatus === 'rolled_back');
+    const hasBlockerCard = cards.some((c) => c.mustKeep && c.maxStatus === 'blocked');
+    if (hasRollbackCard && !ROLLBACK_RE.test(normCombined)) {
+      issues.push({
+        index: i,
+        code: 'MISSING_RISK_SEMANTICS',
+        message: 'Rollback card must explicitly state that the change was rolled back / reverted.',
+      });
+      continue;
+    }
+    if (!hasRollbackCard && hasBlockerCard && !BLOCKER_RE.test(normCombined) && !ROLLBACK_RE.test(normCombined)) {
+      issues.push({
+        index: i,
+        code: 'MISSING_RISK_SEMANTICS',
+        message: 'Blocker/risk card must explicitly preserve the blocker, timeout, failure, or pause status.',
+      });
+      continue;
+    }
+
     for (const r of refs) coveredRefs.add(r);
 
-    // Program deterministically appends mandatory qualifiers & nextSteps from cited cards so model cannot drop them
-    const qualifiers = [...new Set(cards.map((c) => c.qualifier).filter(Boolean))];
-    const nextSteps = [...new Set(cards.map((c) => c.nextStep).filter(Boolean))];
+    const qualifiers = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.qualifier)).filter(Boolean))];
+    const nextSteps = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.nextStep)).filter(Boolean))];
     let line = `${objSan.text}：${chgSan.text}`;
     for (const q of qualifiers) {
       if (!line.includes(q)) {
@@ -1246,10 +1402,13 @@ export function composeCompanyReport({
         line += `；下一步：${n}`;
       }
     }
+    // Final line check against internal IDs
+    if (INTERNAL_ID_RE.test(line)) {
+      line = stripInternalMetaPhrases(line);
+    }
     grouped[finalSlot].push(line);
   }
 
-  // Must-keep guard: every rollback / blocker card MUST be covered by the proposal
   for (const card of brief.cards) {
     if (card.mustKeep && !coveredRefs.has(card.ref)) {
       issues.push({
@@ -1271,16 +1430,28 @@ export function composeCompanyReport({
     };
   }
 
-  const body = renderTemplateSections({
+  const rendered = renderTemplateSections({
     groupedBySlot: grouped,
     template: _internal.template,
     audience: brief.audience,
     period: brief.period,
+    strict: true,
   });
+
+  if (!rendered.ok) {
+    return {
+      status: 'rejected',
+      body: null,
+      fallbackBody,
+      notices,
+      issues: [{ index: -1, code: rendered.code, message: rendered.message }],
+      capabilities: ['retry', 'use_fallback'],
+    };
+  }
 
   return {
     status: 'approved',
-    body,
+    body: rendered.body,
     notices,
     issues: [],
     capabilities: ['done'],

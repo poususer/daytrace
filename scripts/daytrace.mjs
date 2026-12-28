@@ -801,9 +801,9 @@ function main() {
 
     throw new Error(`未知命令: ${cmd}。运行 help 查看用法。`);
   } catch (err) {
-    const codeTag = err instanceof DaytraceError && err.code ? `[${err.code}] ` : '';
+    const codeTag = err?.code ? `[${err.code}] ` : '';
     process.stderr.write(`daytrace error: ${codeTag}${err.message}\n`);
-    process.exitCode = err instanceof DaytraceError && err.exitCode ? err.exitCode : 1;
+    process.exitCode = err?.exitCode ? err.exitCode : 1;
   }
 }
 

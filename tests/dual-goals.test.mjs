@@ -517,3 +517,379 @@ test('CLI dual-output end-to-end & evals/bench.mjs check --suite dual-v1 passes 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('review regressions (all 11 blockers): empty proposal, risk semantics, internal #id strip, negation acceptance, NFKC bypasses, global safe mode, hard maxChars/mustKeep, universal allowlist, pre-mkdir junction block, and strict template types', () => {
+  const root = makeTempDir('daytrace-rev11-');
+  const eventsPath = path.join(root, 'events.jsonl');
+  const outsideDir = makeTempDir('daytrace-outside-');
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const nowMs = new Date('2026-12-26T20:00:00+08:00').getTime();
+
+    // Setup: rollback fact, non-prod dev verified fact, Orca failed-smoke & passed-smoke items
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'recon',
+      stage: 'rolled_back',
+      visibility: 'reportable',
+      summary: '对账页筛选灰度异常已回滚',
+    });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'billing',
+      stage: 'verified',
+      visibility: 'reportable',
+      summary: '账单聚合接口改造',
+      qualifier: '仅开发环境验证通过，尚未部署',
+    });
+    fs.writeFileSync(
+      eventsPath,
+      [
+        JSON.stringify({
+          time: '2026-12-26T15:00:00+08:00',
+          id: 'orca-pass',
+          project: 'gem-trade',
+          actor: 'self',
+          kind: 'orca.item',
+          label: '服务端重启自动恢复对局',
+          detail: 'Orca 事项 #144 (done) · PR: poususer/gem-trade#16 · 结单备注: 线上冒烟已验证通过',
+        }),
+        JSON.stringify({
+          time: '2026-12-26T16:00:00+08:00',
+          id: 'orca-fail',
+          project: 'gem-trade',
+          actor: 'self',
+          kind: 'orca.item',
+          label: '商城支付重试开关',
+          detail: 'Orca 事项 #145 (done) · 结单备注: 线上冒烟未通过，待修复',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const brief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs,
+    });
+
+    // Blocker 3: internal "#144" and "Orca 事项" stripped from brief card qualifiers
+    assert.equal(JSON.stringify(brief).includes('#144'), false);
+    assert.equal(JSON.stringify(brief).includes('Orca 事项'), false);
+
+    // Blocker 4: failed smoke & dev-only verified MUST NOT enter accepted slot
+    const devCard = brief.cards.find((c) => c.project === 'billing');
+    const passCard = brief.cards.find((c) => c.summary.includes('重启自动恢复'));
+    const failCard = brief.cards.find((c) => c.summary.includes('商城支付重试'));
+    const rbCard = brief.cards.find((c) => c.project === 'recon');
+    assert.equal(devCard.slot, 'progress');
+    assert.equal(passCard.slot, 'accepted');
+    assert.notEqual(failCard.slot, 'accepted');
+
+    // Blocker 1: non-empty brief with empty items MUST be rejected
+    const emptyProp = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: { v: 1, asOf: brief.asOf, digest: brief.digest, items: [] },
+    });
+    assert.equal(emptyProp.status, 'rejected');
+    assert.ok(emptyProp.issues.some((i) => i.code === 'EMPTY_PROPOSAL'));
+
+    // Blocker 2: whitewashing a rollback card without rollback wording MUST be rejected
+    const whitewash = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: brief.asOf,
+        digest: brief.digest,
+        items: [{ refs: [rbCard.ref], object: '对账页面筛选', change: '后续继续优化筛选体验' }],
+      },
+    });
+    assert.equal(whitewash.status, 'rejected');
+    assert.ok(whitewash.issues.some((i) => i.code === 'MISSING_RISK_SEMANTICS'));
+
+    // Blocker 5: NFKC full-width percent, mid-string commit prefix, trailing-dot filler, "成功上线", and relative source path ALL rejected
+    const bypassSamples = [
+      { change: '查询效率提升 35％', code: 'UNBACKED_METRIC' },
+      { change: '账单聚合接口改造成功上线', code: 'UNBACKED_STATUS_CLAIM' },
+      { change: '持续推进中。', code: 'EMPTY_FILLER' },
+      { change: '本次 fix(cache): 调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
+      { change: '修改 src/core/company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
+    ];
+    for (const s of bypassSamples) {
+      const r = composeCompanyReport({
+        bookId: 'work',
+        dataRoot: root,
+        anchorDay: '2026-12-26',
+        sources: [],
+        eventsFile: eventsPath,
+        nowMs: nowMs + 1000,
+        proposal: {
+          v: 1,
+          asOf: brief.asOf,
+          digest: brief.digest,
+          items: [
+            { refs: [rbCard.ref], object: '对账页面筛选', change: '灰度异常已回滚' },
+            { refs: [devCard.ref], object: '账单聚合接口', change: s.change },
+          ],
+        },
+      });
+      assert.equal(r.status, 'rejected', `Expected rejection for: ${s.change}`);
+      assert.ok(
+        r.issues.some((i) => i.code === s.code),
+        `Expected ${s.code} for "${s.change}", got ${JSON.stringify(r.issues)}`
+      );
+    }
+
+    // NB 1: Future asOf (+10s) strictly rejected
+    assert.throws(
+      () =>
+        composeCompanyReport({
+          bookId: 'work',
+          dataRoot: root,
+          anchorDay: '2026-12-26',
+          sources: [],
+          eventsFile: eventsPath,
+          nowMs,
+          proposal: { v: 1, asOf: new Date(nowMs + 10000).toISOString(), digest: brief.digest, items: [] },
+        }),
+      /in the future/i
+    );
+
+    // Blocker 6: Global mode safe blocks template import/default, legacy brief, report --format pack, and today --view shareable
+    const tplPath = path.join(root, 'safe-tpl.json');
+    fs.writeFileSync(
+      tplPath,
+      JSON.stringify({
+        v: 1,
+        id: 'tiny-tpl',
+        sections: [
+          { slot: 'accepted', title: '成果' },
+          { slot: 'progress', title: '进展' },
+          { slot: 'riskNext', title: '风险' },
+        ],
+        maxItems: 1,
+        maxChars: 120,
+      }),
+      'utf8'
+    );
+    setSystemMode({ mode: 'safe', dataRoot: root });
+    assert.throws(() => importTemplateFile(tplPath, root), /Safe mode is active/i);
+    assert.throws(() => setDefaultCompanyTemplate({ bookId: 'work', dataRoot: root, templateId: 'reset' }), /Safe mode/i);
+    const env = { DAYTRACE_HOME: root };
+    assert.equal(
+      spawnSync(process.execPath, [CLI_PATH, 'brief', '--day', '2026-12-26', '--sources', 'none'], { env }).status,
+      3
+    );
+    assert.equal(
+      spawnSync(process.execPath, [CLI_PATH, 'report', '--day', '2026-12-26', '--format', 'pack'], { env }).status,
+      3
+    );
+    assert.equal(
+      spawnSync(process.execPath, [CLI_PATH, 'today', '--day', '2026-12-26', '--view', 'shareable'], { env }).status,
+      3
+    );
+    setSystemMode({ mode: 'normal', dataRoot: root });
+
+    // Blocker 7 & 8: Hard maxChars & mustKeep maxItems enforcement
+    importTemplateFile(tplPath, root);
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'recon2',
+      stage: 'rolled_back',
+      visibility: 'reportable',
+      summary: '第二个灰度异常回滚事件需要保留',
+      qualifier: '大流量并发下出现重复扣款异常，已第一时间全部回滚并暂停灰度发布等待排查根因，同时冻结上游重试队列避免二次扣款，预计周一复盘后再决定是否重启灰度。',
+    });
+    const tinyBrief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      templateId: 'tiny-tpl',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs,
+    });
+    const rb1 = tinyBrief.cards.find((c) => c.project === 'recon');
+    const rb2 = tinyBrief.cards.find((c) => c.project === 'recon2');
+    // 2 rollbacks vs maxItems=1 -> TEMPLATE_MAX_ITEMS_EXCEEDED
+    const tinyItems = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      templateId: 'tiny-tpl',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: tinyBrief.asOf,
+        digest: tinyBrief.digest,
+        items: [
+          { refs: [rb1.ref], object: '对账页面筛选', change: '灰度出现异常，已回滚本次改动' },
+          { refs: [rb2.ref], object: '扣款灰度任务', change: '并发异常，已回滚本次发布' },
+        ],
+      },
+    });
+    assert.equal(tinyItems.status, 'rejected');
+    assert.ok(tinyItems.issues.some((i) => i.code === 'TEMPLATE_MAX_ITEMS_EXCEEDED'));
+
+    // Single long rollback with qualifier exceeding maxChars=120 -> TEMPLATE_MAX_CHARS_EXCEEDED
+    const tinyCharsBrief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      project: 'recon2',
+      templateId: 'tiny-tpl',
+      sources: [],
+      nowMs,
+    });
+    const tinyChars = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      project: 'recon2',
+      templateId: 'tiny-tpl',
+      sources: [],
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: tinyCharsBrief.asOf,
+        digest: tinyCharsBrief.digest,
+        items: [
+          { refs: [tinyCharsBrief.cards[0].ref], object: '扣款灰度发布任务流程控制模块', change: '大流量并发出现异常已全部回滚本次发布改动' },
+        ],
+      },
+    });
+    assert.equal(tinyChars.status, 'rejected');
+    assert.ok(tinyChars.issues.some((i) => i.code === 'TEMPLATE_MAX_CHARS_EXCEEDED'));
+
+    // Blocker 8: mustKeep overflow on tight maxBytes fails closed instead of silently dropping rollbacks
+    const rbRoot = makeTempDir('daytrace-rb-ovf-');
+    try {
+      initBook({ bookId: 'work', dataRoot: rbRoot });
+      for (let k = 0; k < 6; k++) {
+        addNote({
+          bookId: 'work',
+          dataRoot: rbRoot,
+          day: '2026-12-26',
+          project: `proj${k}`,
+          stage: 'rolled_back',
+          visibility: 'reportable',
+          summary: `第${k}项关键灰度异常回滚事件需要完整保留给领导查看`,
+        });
+      }
+      assert.throws(
+        () => buildCompanyBrief({ bookId: 'work', dataRoot: rbRoot, anchorDay: '2026-12-26', sources: [], maxBytes: 800, nowMs }),
+        (err) => err?.code === 'MUST_KEEP_BUDGET_OVERFLOW'
+      );
+    } finally {
+      fs.rmSync(rbRoot, { recursive: true, force: true });
+    }
+
+    // Blocker 9: repoAllowlist applies to events-file (not just git)
+    const allowRoot = makeTempDir('daytrace-allow-');
+    const repoA = path.join(allowRoot, 'repoA');
+    const repoB = path.join(allowRoot, 'repoB');
+    fs.mkdirSync(repoA, { recursive: true });
+    fs.mkdirSync(repoB, { recursive: true });
+    try {
+      initBook({ bookId: 'work', dataRoot: allowRoot });
+      runCli(['company', 'allow-repo', repoA], { DAYTRACE_HOME: allowRoot });
+      const evAllow = path.join(allowRoot, 'ev.jsonl');
+      fs.writeFileSync(
+        evAllow,
+        [
+          JSON.stringify({ time: '2026-12-26T10:00:00+08:00', id: 'a1', project: 'repoA', projectRoot: repoA, actor: 'self', kind: 'git.commit', label: 'REPO_A_ALLOWED' }),
+          JSON.stringify({ time: '2026-12-26T10:05:00+08:00', id: 'b1', project: 'repoB', projectRoot: repoB, actor: 'self', kind: 'git.commit', label: 'REPO_B_BLOCKED' }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const bAllow = buildCompanyBrief({ bookId: 'work', dataRoot: allowRoot, anchorDay: '2026-12-26', sources: [], eventsFile: evAllow, nowMs });
+      const bAllowStr = JSON.stringify(bAllow);
+      assert.match(bAllowStr, /REPO_A_ALLOWED/);
+      assert.equal(bAllowStr.includes('REPO_B_BLOCKED'), false);
+    } finally {
+      fs.rmSync(allowRoot, { recursive: true, force: true });
+    }
+
+    // Blocker 10: junction inside archive root is blocked BEFORE any mkdir or read in BOTH writeArchive & previewArchive
+    const archRoot = makeTempDir('daytrace-junc-');
+    try {
+      initBook({ bookId: 'work', dataRoot: archRoot });
+      addNote({ bookId: 'work', dataRoot: archRoot, day: '2026-12-26', project: 'p1', summary: '归档测试记录' });
+      const archivesDir = path.join(archRoot, 'archives');
+      fs.mkdirSync(archivesDir, { recursive: true });
+      const workJunction = path.join(archivesDir, 'work');
+      fs.symlinkSync(outsideDir, workJunction, process.platform === 'win32' ? 'junction' : 'dir');
+
+      assert.throws(
+        () => previewArchive({ bookId: 'work', dataRoot: archRoot, period: 'week', anchorDay: '2026-12-26', sources: [], nowMs }),
+        /Refusing symlink\/junction/i
+      );
+      assert.throws(
+        () => writeArchive({ bookId: 'work', dataRoot: archRoot, period: 'week', anchorDay: '2026-12-26', sources: [], nowMs }),
+        /Refusing symlink\/junction/i
+      );
+      // Verify zero side-effect directories were created inside outsideDir!
+      assert.deepEqual(fs.readdirSync(outsideDir), []);
+    } finally {
+      fs.rmSync(archRoot, { recursive: true, force: true });
+    }
+
+    // Blocker 11 & NB 2: full-width "100％完成" & non-number maxItems rejected by checkTemplateFile
+    const fwPath = path.join(root, 'fw-tpl.json');
+    fs.writeFileSync(
+      fwPath,
+      JSON.stringify({
+        v: 1,
+        id: 'fw-forge',
+        sections: [
+          { slot: 'accepted', title: '100％完成' },
+          { slot: 'progress', title: '推进中' },
+          { slot: 'riskNext', title: '风险' },
+        ],
+      }),
+      'utf8'
+    );
+    assert.throws(() => checkTemplateFile(fwPath), /unsafe section title/i);
+
+    const strNumPath = path.join(root, 'str-num-tpl.json');
+    fs.writeFileSync(
+      strNumPath,
+      JSON.stringify({
+        v: 1,
+        id: 'str-num',
+        sections: [
+          { slot: 'accepted', title: '验收' },
+          { slot: 'progress', title: '推进' },
+          { slot: 'riskNext', title: '风险' },
+        ],
+        maxItems: '5',
+      }),
+      'utf8'
+    );
+    assert.throws(() => checkTemplateFile(strNumPath), /integer number/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
