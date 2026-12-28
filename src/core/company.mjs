@@ -55,7 +55,7 @@ const REQUIRED_SLOTS = ['accepted', 'progress', 'riskNext'];
 const ALLOWED_TEMPLATE_KEYS = new Set(['v', 'id', 'sections', 'maxItems', 'maxChars']);
 const ALLOWED_SECTION_KEYS = new Set(['slot', 'title']);
 const FORBIDDEN_TEMPLATE_TITLE_RE =
-  /(?:<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:\\|\{\{|\$\{)/i;
+  /(?:<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\{\{|\$\{)/i;
 
 const COMMIT_PREFIX_ANYWHERE_RE =
   /(?<![A-Za-z0-9_])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\s*\([^)]*\))?\s*!?:\s*/i;
@@ -72,7 +72,7 @@ const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?\s*百分点|倍|小时|分钟
 
 // Positive production-evidence boundary: verified facts & Orca done remarks require explicit online/production pass evidence AND zero non-prod/negation markers
 const NON_PROD_GUARD_RE =
-  /(?:仅本地|本机|本地|内网|自测|联调|测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox)\b|未通过|不通过|未验证|失败|尚未上线|未上线|尚未发布|未发布|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
+  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox)\b|(?:尚未|暂未|并未|未|没有|不|非)[^，。；\n]{0,8}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|发布)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
 const POSITIVE_PROD_ACCEPT_RE =
   /(?:(?:线上|生产|公网|真机)[^，。；\n]{0,16}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟[^，。；\n]{0,8}(?:PASS|通过))|已上线验收)/i;
 const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
@@ -356,10 +356,11 @@ function classifyEvidenceCard(obs) {
     };
   }
   // Pragmatic acceptance rule: Orca done item with explicit positive online/production acceptance remarks and zero non-prod/negation markers
+  const normDetail = normalizeForCheck(obs.detail || '');
   if (
     obs.kind === 'orca.item' &&
-    /\(done\)/i.test(obs.detail || '') &&
-    POSITIVE_PROD_ACCEPT_RE.test(normalizeForCheck(obs.detail || '')) &&
+    /\(done\)/i.test(normDetail) &&
+    POSITIVE_PROD_ACCEPT_RE.test(normDetail) &&
     !NON_PROD_GUARD_RE.test(combined)
   ) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
@@ -1115,7 +1116,8 @@ function buildDeterministicCompanyFallbackWithMeta(brief, template, privacy) {
 
   for (const card of brief.cards) {
     const cleanObj = card.project ? `${card.project}：` : '';
-    const cleanSum = cleanSafe(stripInternalMetaPhrases(stripCommitPrefix(card.summary)), privacy, 90);
+    const sumMaxLen = card.mustKeep ? 0 : 90;
+    const cleanSum = cleanSafe(stripInternalMetaPhrases(stripCommitPrefix(card.summary)), privacy, sumMaxLen);
     if (!cleanSum) continue;
     // Never collapse distinct mustKeep high-risk/rollback cards even if they share a summary
     const dedupKey = card.mustKeep ? `must:${card.ref}` : `${card.slot}:${cleanObj}${cleanSum}`;
@@ -1133,7 +1135,8 @@ function buildDeterministicCompanyFallbackWithMeta(brief, template, privacy) {
           ? '[风险/阻塞] '
           : '';
     const qual = card.qualifier ? `；${cleanSafe(stripInternalMetaPhrases(card.qualifier), privacy, 0)}` : '';
-    const next = card.nextStep ? `；下一步：${cleanSafe(stripInternalMetaPhrases(card.nextStep), privacy, 100)}` : '';
+    const nextMaxLen = card.mustKeep ? 0 : 100;
+    const next = card.nextStep ? `；下一步：${cleanSafe(stripInternalMetaPhrases(card.nextStep), privacy, nextMaxLen)}` : '';
     grouped[card.slot].push(`${riskTag}${cleanObj}${cleanSum}${statusHint}${qual}${next}`);
   }
 
@@ -1403,7 +1406,10 @@ export function composeCompanyReport({
 
     const qualifiers = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.qualifier)).filter(Boolean))];
     const nextSteps = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.nextStep)).filter(Boolean))];
-    const riskAnchor = hasRollbackCard ? '[已回滚] ' : hasBlockerCard ? '[风险/阻塞] ' : '';
+    const anchors = [];
+    if (hasRollbackCard) anchors.push('[已回滚]');
+    if (hasBlockerCard) anchors.push('[风险/阻塞]');
+    const riskAnchor = anchors.length > 0 ? `${anchors.join('')} ` : '';
     let line = `${riskAnchor}${objSan.text}：${chgSan.text}`;
     for (const q of qualifiers) {
       if (!line.includes(q)) {

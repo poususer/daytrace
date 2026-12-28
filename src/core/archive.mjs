@@ -148,7 +148,9 @@ function acquireArchiveLock(lockPath) {
         } catch {
           ownerAlive = false;
         }
-        if (Date.now() - st.mtimeMs > 120 * 1000 && !ownerAlive) {
+        const lockAgeMs = Date.now() - st.mtimeMs;
+        // Reclaim if stale (>2min) and owner PID dead, OR hard ceiling (>30min untouched, guards against recycled PIDs)
+        if ((lockAgeMs > 120 * 1000 && !ownerAlive) || lockAgeMs > 30 * 60 * 1000) {
           const stalePath = `${lockPath}.stale-${token}`;
           fs.renameSync(lockPath, stalePath);
           fs.rmSync(stalePath, { force: true });
