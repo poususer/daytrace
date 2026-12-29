@@ -43,17 +43,6 @@ const GENERIC_PROJECT_NAMES = new Set([
   '日常',
 ]);
 
-const VAGUE_LEADING_VERB_RE =
-  /^(?:继续|持续|推进|跟进|进行|开展|处理|安排|协助|配合|做|完成|今日|今天)+\s*/;
-const VAGUE_TRAILING_STAGE_RE =
-  /(?:\s*[（(](?:第[一二三四五六七八九十\d]+阶段|阶段[一二三四五六七八九十\d]+|[一二三四]期|phase\s*\d+|v\d+(?:\.\d+)?|wip|进行中|待定)[）)])+\s*$/i;
-const VAGUE_ACTIVITY_ATOM =
-  '(?:前后端|后端|前端|接口|系统|服务|联调)?(?:联调(?:测试)?|测试|模块框架评估|框架评估|模块评估|架构评估|架构与联调|代码审查|代码走查|代码评审|排查问题|问题排查|故障排查|排障|修\\s*bug|修复问题|开会|例会|对齐|沟通|讨论|调研|整理文档|文档整理|日常维护|技术支持)';
-const VAGUE_ACTIVITY_ONLY_RE = new RegExp(
-  `^${VAGUE_ACTIVITY_ATOM}(?:\\s*(?:与|和|及|、|\/)\\s*${VAGUE_ACTIVITY_ATOM})*\\s*[。.]?$`,
-  'i'
-);
-
 export function normalizeReader(reader) {
   const r = String(reader || 'general').trim().toLowerCase();
   if (r !== 'general' && r !== 'handoff') {
@@ -91,9 +80,8 @@ function isGenericProjectName(name) {
 }
 
 /**
- * Determine if an external-bound fact lacks both a concrete project identity
- * and a concrete work subject (e.g., "后端联调测试" under "general").
- * Such facts are held back for author verification instead of being guessed into external reports.
+ * Pure structural guard: hold back an external-bound fact ONLY when it has neither
+ * a concrete project identity nor a non-placeholder summary (avoiding brittle Chinese NLP regexes).
  */
 export function isAmbiguousForExternal(row) {
   const hasApprovedSubject = Boolean(
@@ -105,15 +93,7 @@ export function isAmbiguousForExternal(row) {
 
   const summary = String(row.summary || '').trim();
   if (!summary) return true;
-  let normalized = summary.replace(VAGUE_TRAILING_STAGE_RE, '').trim();
-  // Strip chained action prefixes like "继续跟进接口联调" -> "接口联调"
-  let prev;
-  do {
-    prev = normalized;
-    normalized = normalized.replace(VAGUE_LEADING_VERB_RE, '').trim();
-  } while (normalized !== prev);
-  if (!normalized) return true;
-  return VAGUE_ACTIVITY_ONLY_RE.test(normalized);
+  return isGenericProjectName(summary);
 }
 
 function resolveProjectSubject(row, audience, privacy = {}) {

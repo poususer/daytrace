@@ -1,0 +1,122 @@
+[
+  {
+    "id": "tr-01",
+    "query": "快下班了，帮我写今天发主管的微信日报，三条以内，直接说人话让我复制。",
+    "should_trigger": true,
+    "category": "daily-wechat"
+  },
+  {
+    "id": "tr-02",
+    "query": "这周没每天记日报，帮我汇总一下本周进展发飞书大群，顺便提一句方案B为什么停了。",
+    "should_trigger": true,
+    "category": "weekly-feishu"
+  },
+  {
+    "id": "tr-03",
+    "query": "昨晚六点半已经交过日报了，把那之后到现在的订单导入进展写份交接说明给接班研发同事。",
+    "should_trigger": true,
+    "category": "handoff-checkpoint"
+  },
+  {
+    "id": "tr-04",
+    "query": "帮我归档本周的个人工作档案，我自己之前在原文件里手写过复盘，千万别覆盖掉。",
+    "should_trigger": true,
+    "category": "archive-week"
+  },
+  {
+    "id": "tr-05",
+    "query": "月底了，把 12 月一整月的个人工作内容沉淀成一份 Markdown 档案，方便我在 Obsidian 里翻。",
+    "should_trigger": true,
+    "category": "archive-month"
+  },
+  {
+    "id": "tr-06",
+    "query": "记一下刚才和产品开的会：二期导入范围已经敲定，下周一产品给压测样本，这条可以进对外汇报。",
+    "should_trigger": true,
+    "category": "offline-note"
+  },
+  {
+    "id": "tr-07",
+    "query": "今天的日报我已经在微信群里发给老板了，帮我记一下已交稿水位线，明天别重复算。",
+    "should_trigger": true,
+    "category": "mark-sent"
+  },
+  {
+    "id": "tr-08",
+    "query": "帮我查一下我之前工作记录里为什么放弃了流式解析方案 B，当时是踩了什么坑？",
+    "should_trigger": true,
+    "category": "history-lookup"
+  },
+  {
+    "id": "tr-09",
+    "query": "公司周报系统要求栏目叫「本周验收 / 在办事项 / 需协调」，帮我把这个模板导进去并设为默认，再出本周周报。",
+    "should_trigger": true,
+    "category": "custom-template"
+  },
+  {
+    "id": "tr-10",
+    "query": "Can you draft a quick manager-friendly standup status update for today based on my work across repos, without exposing internal file paths or unverified commits?",
+    "should_trigger": true,
+    "category": "en-standup"
+  },
+  {
+    "id": "tr-11",
+    "query": "帮我根据 v1.2.0 到 HEAD 的 git commit 写一份开源项目的 CHANGELOG.md 和 GitHub Release Notes。",
+    "should_trigger": false,
+    "category": "near-miss-changelog"
+  },
+  {
+    "id": "tr-12",
+    "query": "看一下当前分支和 main 的 git diff，帮我总结一下这个 PR 的改动点和潜在回归风险。",
+    "should_trigger": false,
+    "category": "near-miss-pr-summary"
+  },
+  {
+    "id": "tr-13",
+    "query": "帮我统计一下我们这个项目本月在 Claude、Codex 和 Gemini 上一共花了多少 Token 和美元账单。",
+    "should_trigger": false,
+    "category": "near-miss-ai-cost"
+  },
+  {
+    "id": "tr-14",
+    "query": "把我们项目为什么选 PostgreSQL RLS 而不是应用层拼接 tenant_id 写成一份正式的架构决策文档 docs/adr/003-rls.md。",
+    "should_trigger": false,
+    "category": "near-miss-adr"
+  },
+  {
+    "id": "tr-15",
+    "query": "帮我写一封英文请假邮件发给 HR 和直属主管，说明明天上午去医院复查请半天年假。",
+    "should_trigger": false,
+    "category": "near-miss-leave-email"
+  },
+  {
+    "id": "tr-16",
+    "query": "分析一下 src/core/archive.mjs 里的文件锁和防符号链接逃逸是怎么实现的，顺便做一次代码审查。",
+    "should_trigger": false,
+    "category": "near-miss-code-review"
+  },
+  {
+    "id": "tr-17",
+    "query": "帮我把本地文件夹里这 20 篇零散的读书笔记 Markdown 重新按主题排版并加上目录。",
+    "should_trigger": false,
+    "category": "near-miss-obsidian-notes"
+  },
+  {
+    "id": "tr-18",
+    "query": "帮我把刚才这段客户微信聊天记录导出成 CSV 表格，按时间和发言人分列。",
+    "should_trigger": false,
+    "category": "near-miss-chat-export"
+  },
+  {
+    "id": "tr-19",
+    "query": "Write a SQL migration and unit test to add a weekly_summary_enabled boolean column to the users table.",
+    "should_trigger": false,
+    "category": "near-miss-feature-coding"
+  },
+  {
+    "id": "tr-20",
+    "query": "Summarize the latest quarterly earnings report PDF in my Downloads folder and pull out revenue and margin numbers.",
+    "should_trigger": false,
+    "category": "near-miss-financial-report"
+  }
+]

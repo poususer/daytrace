@@ -2,7 +2,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AGENT_ADAPTERS, GIT_ADAPTER } from '../adapters/index.mjs';
+import {
+  listArchives as listArchivesCore,
+  previewArchive as previewArchiveCore,
+  writeArchive as writeArchiveCore,
+} from './archive.mjs';
 import { buildDraftBrief as buildDraftBriefCore } from './brief.mjs';
+import {
+  buildCompanyBrief as buildCompanyBriefCore,
+  checkTemplateFile,
+  composeCompanyReport as composeCompanyReportCore,
+  DaytraceError,
+  importTemplateFile,
+  listTemplates,
+  previewCompanyCoverage as previewCompanyCoverageCore,
+  setDefaultCompanyTemplate as setDefaultCompanyTemplateCore,
+  updateCompanyRepoAllowlist as updateCompanyRepoAllowlistCore,
+} from './company.mjs';
 import {
   defaultBookConfig,
   Ledger,
@@ -211,6 +227,105 @@ export function buildDraftBrief(options = {}) {
   });
 }
 
+export function buildCompanyBrief(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return buildCompanyBriefCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  }).brief;
+}
+
+export function composeCompanyReport(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return composeCompanyReportCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
+}
+
+export function previewCompanyCoverage(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return previewCompanyCoverageCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
+}
+
+export function allowCompanyRepo({ bookId, dataRoot = getDataRoot(), repoPath } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  return updateCompanyRepoAllowlistCore({ bookId: resolvedBook, dataRoot, repoPath, action: 'allow' });
+}
+
+export function revokeCompanyRepo({ bookId, dataRoot = getDataRoot(), repoPath } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  return updateCompanyRepoAllowlistCore({ bookId: resolvedBook, dataRoot, repoPath, action: 'revoke' });
+}
+
+export function setDefaultCompanyTemplate({ bookId, dataRoot = getDataRoot(), templateId } = {}) {
+  const resolvedBook = resolveBookId(bookId, dataRoot);
+  return setDefaultCompanyTemplateCore({ bookId: resolvedBook, dataRoot, templateId });
+}
+
+export { checkTemplateFile, DaytraceError, importTemplateFile, listTemplates };
+
+export function previewArchive(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return previewArchiveCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
+}
+
+export function writeArchive(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return writeArchiveCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
+}
+
+export function listArchives(options = {}) {
+  const dataRoot = options.dataRoot || getDataRoot();
+  const resolvedBook = resolveBookId(options.bookId, dataRoot);
+  return listArchivesCore({
+    ...options,
+    bookId: resolvedBook,
+    dataRoot,
+  });
+}
+
+export function getSystemMode(dataRoot = getDataRoot()) {
+  const settings = readSettings(dataRoot);
+  return {
+    mode: settings.safeMode ? 'safe' : 'normal',
+    safeMode: Boolean(settings.safeMode),
+  };
+}
+
+export function setSystemMode({ mode, dataRoot = getDataRoot() } = {}) {
+  const safe = String(mode || '').trim().toLowerCase();
+  if (safe !== 'safe' && safe !== 'normal') {
+    throw new DaytraceError('INVALID_MODE', `Invalid mode "${mode}". Expected "safe" or "normal".`, 2);
+  }
+  const settings = readSettings(dataRoot);
+  settings.safeMode = safe === 'safe';
+  writeSettings(settings, dataRoot);
+  return {
+    mode: safe,
+    safeMode: settings.safeMode,
+  };
+}
+
 export function scanRange({
   bookId,
   dataRoot = getDataRoot(),
@@ -393,6 +508,13 @@ export function getDayView({
   }
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
+  if (safeView === 'shareable' && readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). Shareable model views are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
   const cfg = readBookConfig(resolvedBook, dataRoot);
   if (safeView === 'shareable' && (cfg.allowExternalExport === false || cfg.bookId === 'personal')) {
     throw new Error(
@@ -623,6 +745,21 @@ export function getDayView({
   }
 }
 
+function formatAcceptanceQualifier({ scope, version, environment, extraQualifier = null }) {
+  const s = String(scope || '').trim();
+  const v = String(version || '').trim();
+  const e = String(environment || '').trim();
+  if (!s || !v || !e) {
+    throw new DaytraceError(
+      'INVALID_ACCEPTANCE',
+      '--accept requires --scope, --version, and --environment to be non-empty.',
+      2
+    );
+  }
+  const base = `验收范围：${s}；版本：${v}；环境：${e}`;
+  return extraQualifier ? `${base}；${String(extraQualifier).trim()}` : base;
+}
+
 export function addNote({
   bookId,
   dataRoot = getDataRoot(),
@@ -637,15 +774,33 @@ export function addNote({
   nextStep = null,
   personalNote = null,
   visibility = 'private',
+  accept = false,
+  acceptVersion = null,
+  acceptEnvironment = null,
+  acceptScope = null,
 } = {}) {
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const cfg = readBookConfig(resolvedBook, dataRoot);
+  if (accept && visibility !== 'reportable') {
+    throw new DaytraceError('INVALID_ACCEPTANCE', '--accept requires --reportable visibility.', 2);
+  }
   const cleanSummary = sanitizeText(summary, {
     maxLength: 400,
     redactPatterns: cfg.privacy?.redactPatterns,
     redactPrivateIps: false,
   }).text;
   if (!cleanSummary) throw new Error('Note summary cannot be empty.');
+
+  const finalQualifier = accept
+    ? formatAcceptanceQualifier({
+        scope: acceptScope,
+        version: acceptVersion,
+        environment: acceptEnvironment,
+        extraQualifier: qualifier,
+      })
+    : qualifier;
+  const finalStage = accept ? 'verified' : stage;
+  const finalSourceType = accept ? 'manual_accept_v1' : 'manual';
 
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
@@ -669,13 +824,13 @@ export function addNote({
       strictWorkItemId: Boolean(workItemId),
       workTitle: workTitle || cleanSummary.slice(0, 60),
       workStatus,
-      stage,
+      stage: finalStage,
       summary: cleanSummary,
-      qualifier,
+      qualifier: finalQualifier,
       nextStep,
       personalNote,
       visibility,
-      sourceType: 'manual',
+      sourceType: finalSourceType,
     });
     return { bookId: resolvedBook, day, ...res };
   } finally {
@@ -743,7 +898,25 @@ export function correctExistingFact({
   visibility,
   workStatus,
   retract = false,
+  accept = false,
+  acceptVersion = null,
+  acceptEnvironment = null,
+  acceptScope = null,
 } = {}) {
+  if (accept && retract) {
+    throw new DaytraceError('INVALID_ACCEPTANCE', 'Cannot combine --accept with --retract.', 2);
+  }
+  if (accept && visibility === 'private') {
+    throw new DaytraceError('INVALID_ACCEPTANCE', '--accept cannot be combined with private visibility.', 2);
+  }
+  const finalQualifier = accept
+    ? formatAcceptanceQualifier({
+        scope: acceptScope,
+        version: acceptVersion,
+        environment: acceptEnvironment,
+        extraQualifier: qualifier,
+      })
+    : qualifier;
   const resolvedBook = resolveBookId(bookId, dataRoot);
   const ledger = new Ledger(resolvedBook, dataRoot);
   try {
@@ -751,13 +924,14 @@ export function correctExistingFact({
       bookId: resolvedBook,
       ...ledger.correctFact(factId, {
         summary,
-        stage,
-        qualifier,
+        stage: accept ? 'verified' : stage,
+        qualifier: finalQualifier,
         nextStep,
         personalNote,
-        visibility,
+        visibility: accept ? 'reportable' : visibility,
         workStatus,
         retract,
+        sourceType: accept ? 'manual_accept_v1' : 'corrected',
       }),
     };
   } finally {
@@ -808,6 +982,13 @@ export function generateReport({
   }
 
   const resolvedBook = resolveBookId(bookId, dataRoot);
+  if (format === 'pack' && readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). External model packs are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
   const cfg = readBookConfig(resolvedBook, dataRoot);
   if (
     (cfg.allowExternalExport === false || cfg.bookId === 'personal') &&

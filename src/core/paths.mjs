@@ -36,6 +36,18 @@ export function getBookConfigPath(bookId = 'work', dataRoot = getDataRoot()) {
   return path.join(getBookDir(bookId, dataRoot), 'config.json');
 }
 
+export function getArchivesRoot(dataRoot = getDataRoot()) {
+  return path.join(dataRoot, 'archives');
+}
+
+export function getArchiveStateDir(dataRoot = getDataRoot()) {
+  return path.join(dataRoot, 'archive-state');
+}
+
+export function getTemplatesDir(dataRoot = getDataRoot()) {
+  return path.join(dataRoot, 'templates');
+}
+
 export function sanitizeBookId(bookId) {
   const cleaned = String(bookId || 'work')
     .trim()

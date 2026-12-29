@@ -1,68 +1,60 @@
 # daytrace
 
-**Local-first daily/weekly report Agent Skill & personal work ledger for multi-agent developers.**
+**Local-first dual-purpose Agent Skill: plain-language company reports + protected weekly/monthly personal work archives.**
 
-下班前打开你顺手的 AI Agent，说一句“写日报”，**第一条回复就是可直接复制发微信/飞书的短稿**——无需先逐条核对几十条候选，不编造完成度，不把本地路径与私密记录喂给模型。
+同一份本地工作记录，服务两个彻底隔离的目标：
+1. **给公司 / 领导的汇报系统**：一轮直出「已验收成果 / 推进中 / 风险与下步」三段短稿；由模型负责把技术记录翻译成“没参加昨天例会的领导 5 秒看懂的大白话”，由程序守住确定性硬边界（权限与账本隔离、槽位与引用校验、提交前缀/内部编号/源码路径拦截、回滚与限定条件保底）。
+2. **个人工作内容文件沉淀**：按周 / 月生成整洁、可直接用编辑器或 Obsidian 翻阅的本地 Markdown 档案，完整保留技术细节、决策理由、踩坑与未入账线索，并严守“手改不覆盖、冲突另存候选”。
 
-## 核心设计
+## 核心特性
 
-- **Skill 优先，第一条回复即成稿**：`brief` 入口以只读方式拉取受预算约束、前置脱敏的极简起草包，不强制建库、不强制逐条确认；写稿、入账、登记已发三者彻底解耦。
-- **零运行依赖，跨平台通吃**：纯 Node.js（`≥ 22.15`）内置 `node:sqlite` 与 `node:zlib` zstd，无需配置额外 API Key，无需 `npm install` 第三方包，支持 Windows / macOS / Linux。
-- **隐私先于模型**：路径黑名单、密钥/PII 脱敏、本地路径剥离、`personal` 账本物理禁出均在进入模型上下文前完成；私密事项标题绝不泄漏到对外周报。
-- **按需启用数据源 + 通用事件流**：全新账本默认只开启 **Git**（身份未知时不冒认他人提交）；Orca / Codex / WorkBuddy / Antigravity / dsh / Claude Code 全部为严格只读的可选本地适配器，通过 `sources enable` 按需开启（已有旧账本则沿用其 `config.json` 既有授权，随时可用 `sources disable` 收紧）；同时支持 `--events-file <events.jsonl>` 接入任意外部工具导出。
-- **可追溯的个人工作账本（按需使用）**：需要长期沉淀决策、事后更正/回滚、登记“日报已发”跨午夜水位线、或跨日回查“之前为什么停了方案 B”时，随时使用本地 SQLite 账本与离线模板。
-
-## 目录结构
-
-```text
-daytrace/
-├── SKILL.md                 # 精简核心技能指令（首轮直接出稿 + 证据边界 + 正反示例）
-├── references/              # 按需加载参考文档（sources.md / history.md / examples.md）
-├── scripts/daytrace.mjs     # 统一 CLI 入口（brief / sources / note / mark-sent / report / ...）
-├── src/
-│   ├── core/                # brief、ledger、privacy、reporter、service、time、noise、paths
-│   └── adapters/            # git（默认）+ 6 个可选只读本地适配器
-├── evals/                   # 合成脱敏评测集与固定夹具（evals.json + fixtures/）
-└── tests/                   # 确定性单元测试、隐私回归与 CLI 端到端测试
-```
+- **零运行依赖，跨平台通吃**：纯 Node.js（`≥ 22.15`）内置 `node:sqlite` 与 `node:zlib` zstd，无需安装任何第三方 `npm` 包，支持 Windows / macOS / Linux。
+- **模型主语义 + 程序守硬边界**：`brief --profile company` 产出带摘要指纹、槽位分级、多项目公平轮询与模板上限的精简脱敏包；`compose --profile company` 强制校验引用、摘要新鲜度、槽位合并兼容性、提交前缀/内部编号/源码路径泄露，并自动锚定 `[已回滚]` / `[风险/阻塞]` 与必留限定条件，最多改写一次否则回退安全保守稿。
+- **支持自定义公司汇报模板**：提供声明式 `template/1` 校验与导入，按公司栏目名灵活换壳，同时锁死语义槽与字数上限，拒绝未知字段与脚本/URL/路径注入。
+- **个人周/月受保护档案**：`archive write --period week|month` 严格本地执行、不经过模型；相同内容重跑返回 `unchanged` 零写入，手改文件或来源缺口自动生成候选文件绝不覆盖原件，旁记文件（`.notes.md`）永不触碰。
+- **隐私先于模型 + 一键安全模式**：路径黑名单、多行凭据/私密路径脱敏、提示词注入剥离、`personal` 账本物理禁出均在本机脚本层执行；`mode safe` 一条命令随时暂停新起草、模板与归档写入。
 
 ## 快速开始
 
 ### 作为 Agent Skill 使用（推荐）
 
-将本仓库放入或软链到你的 Agent 技能目录（如 `~/.agents/skills/daytrace`、`~/.codex/skills/daytrace`、`~/.gemini/config/skills/daytrace`），之后直接说：
+将本仓库放入或软链到你的 Agent 技能目录（如 `~/.agents/skills/daytrace`、`~/.codex/skills/daytrace`、`~/.gemini/config/skills/daytrace`），直接说：
 
-- “快下班了，帮我写今天发主管的微信日报，短点”
-- “昨天六点半交过了，把之后的导入进展写给接班同事”
-- “这周没每天记，帮我写飞书周报，顺便带一句方案 B 为什么停了”
+- “帮我写今天的微信日报，给主管看”
+- “汇总本周飞书周报”
+- “归档本周 / 本月的个人工作档案”
 - “记一下：下午跟产品敲定了二期边界，周一给样本”
 
 ### 在终端直接使用
 
 ```bash
-# 1. 零确认、只读拉取起草材料包（不写库，严格脱敏）
-node scripts/daytrace.mjs brief --audience wechat --reader general --repo "C:\path\to\repo"
+# 1. 公司汇报核稿流（只读拉包 → 核对短句提案并按三段排稿）
+node scripts/daytrace.mjs brief --profile company --audience wechat --reader general
+node scripts/daytrace.mjs compose --profile company --input proposal.json --audience wechat --reader general
 
-# 2. 按需查看并开启其他本机 AI 工具数据源（全部只读）
+# 2. 个人周 / 月工作档案沉淀（纯本地，手改不覆盖）
+node scripts/daytrace.mjs archive preview --book work --period week
+node scripts/daytrace.mjs archive write --book work --period week
+node scripts/daytrace.mjs archive write --book work --period month
+
+# 3. 公司自定义模板、显式验收登记与一键安全模式
+node scripts/daytrace.mjs template check team-week.json
+node scripts/daytrace.mjs template import team-week.json
+node scripts/daytrace.mjs note "单笔退款已验收" --project orders --reportable --accept --scope "单笔退款" --version "v2.4.1" --environment "生产"
+node scripts/daytrace.mjs mode safe
+node scripts/daytrace.mjs mode normal
+
+# 4. 按需查看并开关本机 AI 工具数据源（新账本默认仅开 Git，旧账本保留既有配置）
 node scripts/daytrace.mjs sources list
 node scripts/daytrace.mjs sources enable orca
-
-# 3. 随手补录线下会议或踩坑结论（默认私有，加 --reportable 才进入对外汇报）
-node scripts/daytrace.mjs note "方案 B 大文件压测超时，已暂停" --project importer --stage explored --reportable
-
-# 4. 发完日报登记交稿水位线（下次自动接续其后，误标可 --undo）
-node scripts/daytrace.mjs mark-sent --note "微信已发"
-
-# 5. 断网/零模型离线出稿、事后更正或跨日回查
-node scripts/daytrace.mjs report --period week --audience feishu
-node scripts/daytrace.mjs correct fct_xxxxxx --stage rolled_back --summary "灰度异常已回滚"
-node scripts/daytrace.mjs find "超时"
 ```
 
-## 运行测试
+## 运行测试与评测校验
 
 ```bash
 npm test
+node evals/bench.mjs check --suite dual-v1
+node evals/bench.mjs triggers
 ```
 
 ## 开源协议
