@@ -520,7 +520,7 @@ test('orca adapter captures bot & direct workspace sessions, folds dispatched wo
 });
 
 test('git adapter maps child worktree projectRoot and projectAliases back to canonical main repository root', () => {
-  const dir = fs.realpathSync(makeTempDir('daytrace-git-wt-'));
+  const dir = fs.realpathSync.native(makeTempDir('daytrace-git-wt-'));
   try {
     const mainRepo = path.join(dir, 'real-repo');
     const wtDir = path.join(dir, 'worktrees', 'feat-child');
