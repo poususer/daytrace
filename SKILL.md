@@ -7,10 +7,11 @@ description: >-
   Use whenever the user asks to draft a daily/weekly/monthly report, standup update, manager
   status update, or colleague handoff note; archive weekly/monthly work logs; log an offline
   meeting or exploration; import a company report template; record formal acceptance; mark a
-  report as sent; or look up past work decisions ("写日报", "写周报", "写月报", "今天做了什么",
-  "总结这周工作", "发主管", "发群里", "发飞书", "交接给同事", "归档本周", "归档本月",
-  "记一下刚才的会", "登记验收", "之前为什么没用方案B", "日报已发", "daily report",
-  "weekly report", "standup", "status update", "archive week", "archive month").
+  report as sent; check what daytrace can do or its current sources/status; or look up past
+  work decisions ("写日报", "写周报", "写月报", "今天做了什么", "总结这周工作", "发主管",
+  "发群里", "发飞书", "交接给同事", "归档本周", "归档本月", "记一下刚才的会", "登记验收",
+  "之前为什么没用方案B", "日报已发", "daytrace能做什么", "查看daytrace状态",
+  "daily report", "weekly report", "standup", "status update", "archive week", "archive month").
   Do NOT use for open-source git changelogs/release notes, single PR or diff summaries,
   architecture/ADR docs, AI API cost/quota checks, or generic chat-log exports.
 ---
@@ -62,6 +63,11 @@ node <SKILL_DIR>/scripts/daytrace.mjs archive write --book work --period week
 node <SKILL_DIR>/scripts/daytrace.mjs archive write --book work --period month
 ```
 - 仅向用户回报 `status`（`created / updated / unchanged / conflict / empty`）、相对路径与条数；若返回 `conflict`，明确说明原件已受保护未覆盖并给出候选文件相对路径。
+
+## 能力自报与状态速览（仅按需触发）
+
+- **触发时机**：仅当用户主动问“daytrace 能做什么 / 怎么用 / 看看当前配置”，或首次出稿时发现尚未开启任何额外来源且无可用记录时触发；日常直接写日报、周报、归档或记事时**禁止**附带功能清单刷屏。
+- **回复方式**：先静默运行只读查询（`sources list`、`mode status`、`archive list`），再用不超过 6 行的大白话告诉用户：① 当前已开启的数据来源、安全模式与个人档案份数（有检测到但未开的来源顺带提一句可开启）；② 4 句日常直接开口的用法（写日报/周报/交接、归档本周/本月、记线下会/登记验收/日报已发、查历史决定）。
 
 ## 隐私与状态底线
 
