@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { collectReadOnlySources } from './brief.mjs';
 import { DaytraceError } from './company.mjs';
-import { Ledger, readBookConfig, readSettings } from './ledger.mjs';
+import { Ledger, readBookConfig, readSettings, writeBookConfig } from './ledger.mjs';
 import {
   canonicalPathKey,
   ensurePrivateDir,
@@ -72,8 +72,12 @@ function resolveTrustedArchiveRoot(cfg, dataRoot) {
     }
     try {
       const realProbe = fs.realpathSync(probe);
+      if (!fs.statSync(realProbe).isDirectory()) {
+        throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Archive root ancestor is not a directory.', 3);
+      }
       resolvedRoot = tail.length > 0 ? path.join(realProbe, ...tail) : realProbe;
     } catch (err) {
+      if (err instanceof DaytraceError) throw err;
       throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', `Cannot resolve archive root: ${err.message}`, 3);
     }
   }
@@ -807,6 +811,47 @@ export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period
     kind: 'archive_list',
     bookId: safeBook,
     archiveRoot,
+    archiveRootConfigured: Boolean(cfg.archive?.root && String(cfg.archive.root).trim()),
     archives: entries,
+  };
+}
+
+export function setArchiveRoot({
+  bookId = 'work',
+  dataRoot = getDataRoot(),
+  rootPath = null,
+  useDefault = false,
+} = {}) {
+  if (readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). Archive settings changes are paused; run "mode normal" to re-enable.',
+      3
+    );
+  }
+  const hasCustomPath = Boolean(rootPath && String(rootPath).trim());
+  if (useDefault && hasCustomPath) {
+    throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Cannot combine a directory path with --default.', 2);
+  }
+  const safeBook = sanitizeBookId(bookId);
+  const cfg = readBookConfig(safeBook, dataRoot);
+  const defaultRoot = resolveTrustedArchiveRoot({ ...cfg, archive: { ...(cfg.archive || {}), root: '' } }, dataRoot);
+  const rawInput = useDefault ? defaultRoot : String(rootPath || '').trim();
+  if (!rawInput) {
+    throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Archive root directory is required (or pass --default).', 2);
+  }
+  const resolved = resolveTrustedArchiveRoot({ ...cfg, archive: { ...(cfg.archive || {}), root: rawInput } }, dataRoot);
+  cfg.archive = {
+    ...(cfg.archive || {}),
+    root: resolved,
+  };
+  writeBookConfig(cfg, safeBook, dataRoot);
+  return {
+    v: 1,
+    kind: 'archive_set_root',
+    bookId: safeBook,
+    archiveRoot: resolved,
+    archiveRootConfigured: true,
+    isDefault: canonicalPathKey(resolved) === canonicalPathKey(defaultRoot),
   };
 }

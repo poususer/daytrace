@@ -16,6 +16,7 @@ import {
   listTemplates,
   previewArchive,
   previewCompanyCoverage,
+  setArchiveRoot,
   setDefaultCompanyTemplate,
   setSystemMode,
   writeArchive,
@@ -1373,6 +1374,65 @@ test('company/1 real-data ergonomics: no DevOps close-note bleed, unrooted/roote
     assert.equal(trigOut.total, 20);
     assert.equal(trigOut.positives, 10);
     assert.equal(trigOut.negatives, 10);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('archive set-root configures trusted personal archive path, tracks confirmation, and guards unsafe paths', () => {
+  const root = makeTempDir('daytrace-arch-root-');
+  const customDir = path.join(root, 'obsidian-vault', 'work-logs');
+  const blockingFile = path.join(root, 'not-a-dir.txt');
+  fs.writeFileSync(blockingFile, 'plain file\n', 'utf8');
+  const env = { DAYTRACE_HOME: root };
+
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+
+    // 1. Fresh book starts unconfigured so the skill knows to ask the user first
+    const initial = JSON.parse(runCli(['archive', 'list', '--book', 'work', '--json'], env));
+    assert.equal(initial.archiveRootConfigured, false);
+
+    // 2. Rejects UNC network path, non-directory ancestor, and conflicting flags
+    assert.throws(() => setArchiveRoot({ bookId: 'work', dataRoot: root, rootPath: '\\\\fileserver\\share\\logs' }), /UNTRUSTED_ARCHIVE_ROOT|Network/);
+    assert.throws(() => setArchiveRoot({ bookId: 'work', dataRoot: root, rootPath: path.join(blockingFile, 'child') }), /not a directory|not a real local directory/);
+    assert.throws(() => setArchiveRoot({ bookId: 'work', dataRoot: root, rootPath: customDir, useDefault: true }), /Cannot combine/);
+
+    // 3. Respects safe mode
+    setSystemMode({ mode: 'safe', dataRoot: root });
+    assert.throws(() => setArchiveRoot({ bookId: 'work', dataRoot: root, rootPath: customDir }), /Safe mode is active/);
+    setSystemMode({ mode: 'normal', dataRoot: root });
+
+    // 4. Setting a custom local directory persists & directs archive write there
+    const setRes = JSON.parse(runCli(['archive', 'set-root', customDir, '--book', 'work', '--json'], env));
+    assert.equal(setRes.archiveRootConfigured, true);
+    assert.equal(setRes.isDefault, false);
+
+    const listedAfterSet = listArchives({ bookId: 'work', dataRoot: root });
+    assert.equal(listedAfterSet.archiveRootConfigured, true);
+    assert.equal(listedAfterSet.archiveRoot, setRes.archiveRoot);
+
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      summary: '周度自定义目录归档验证',
+      project: 'orders',
+      day: '2026-12-26',
+    });
+    const writeRes = writeArchive({
+      bookId: 'work',
+      dataRoot: root,
+      period: 'week',
+      anchorDay: '2026-12-26',
+      runScan: false,
+    });
+    assert.equal(writeRes.status, 'created');
+    assert.equal(fs.existsSync(path.join(setRes.archiveRoot, writeRes.relPath)), true);
+
+    // 5. Explicit --default confirms the default archive path
+    const defRes = JSON.parse(runCli(['archive', 'set-root', '--default', '--book', 'work', '--json'], env));
+    assert.equal(defRes.archiveRootConfigured, true);
+    assert.equal(defRes.isDefault, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

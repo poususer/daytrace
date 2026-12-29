@@ -32,6 +32,7 @@ import {
   revokeProjectContext,
   scanRange,
   searchLedger,
+  setArchiveRoot,
   setDefaultCompanyTemplate,
   setProjectContext,
   setSourceEnabled,
@@ -195,8 +196,8 @@ function showHelp() {
   compose --profile company --input -|<file.json> [--template <id>] [--period day|week|month] [--day YYYY-MM-DD]
           [--audience wechat|feishu] [--reader general|handoff] [--project <项目>] [--sources ...] [--events-file ...] [--repo ...]
       核对模型提交的短句提案并按绑定模板排稿（硬校验引用、槽位边界、隐私脱敏、提交前缀与回滚/限定保留）
-  archive list|preview|write [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
-      管理个人周/月 Markdown 归档（严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
+  archive list|preview|write|set-root [<dir>|--default] [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
+      管理个人周/月 Markdown 归档与存储目录（严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
   template list|check <file>|import <file>|default <id|reset> [--book work] [--json]
       校验、导入或切换公司汇报模板（仅允许三段语义槽与字数限制，拒绝脚本、URL 与路径注入）
   company coverage|allow-repo <path>|revoke-repo <path> [--book work] [--period day|week|month] [--json]
@@ -339,14 +340,38 @@ function main() {
           period: flags.period ? String(flags.period) : null,
         });
         printOutput(res, asJson, (r) => {
-          if (r.archives.length === 0) return `(尚无个人周期档案，目录: ${r.archiveRoot})`;
-          return r.archives
+          const rootTag = r.archiveRootConfigured ? '已确认' : '未自定，默认';
+          if (r.archives.length === 0) return `(尚无个人周期档案，目录: ${r.archiveRoot} [${rootTag}])`;
+          const header = `个人档案目录: ${r.archiveRoot} [${rootTag}]`;
+          const rows = r.archives
             .map(
               (a) =>
                 `- [${a.period}] ${a.startDay} ~ ${a.endDay} → ${a.relPath} (${a.totalItems} 项${a.handEdited ? ', 已手改' : ''})`
             )
             .join('\n');
+          return `${header}\n${rows}`;
         });
+        return;
+      }
+      if (sub === 'set-root') {
+        const useDefault = Boolean(flags.default);
+        const dir = positionals[2] ? String(positionals[2]) : null;
+        if (useDefault && dir) {
+          throw new DaytraceError('INVALID_ARCHIVE_ROOT', '不能同时指定目录路径与 --default。', 2);
+        }
+        if (!useDefault && !dir) {
+          throw new DaytraceError('INVALID_ARCHIVE_ROOT', '请提供归档目录路径，或传 --default 确认使用默认目录。', 2);
+        }
+        const res = setArchiveRoot({
+          bookId,
+          rootPath: dir,
+          useDefault,
+        });
+        printOutput(
+          res,
+          asJson,
+          (r) => `已保存个人档案目录 (${r.bookId}): ${r.archiveRoot}${r.isDefault ? ' (默认目录)' : ''}`
+        );
         return;
       }
       const archOpts = {
@@ -378,7 +403,7 @@ function main() {
         if (res.status === 'conflict') process.exitCode = 4;
         return;
       }
-      throw new DaytraceError('INVALID_COMMAND', `未知 archive 子命令: ${sub}。支持 list / preview / write。`, 2);
+      throw new DaytraceError('INVALID_COMMAND', `未知 archive 子命令: ${sub}。支持 list / preview / write / set-root。`, 2);
     }
 
     if (cmd === 'template') {
