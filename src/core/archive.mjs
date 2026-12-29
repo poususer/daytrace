@@ -3,11 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { collectReadOnlySources } from './brief.mjs';
 import { DaytraceError } from './company.mjs';
-import { Ledger, readBookConfig, readSettings, writeBookConfig } from './ledger.mjs';
+import { Ledger, readBookConfig, readSettings } from './ledger.mjs';
 import {
   canonicalPathKey,
   ensurePrivateDir,
-  getArchivesRoot,
   getArchiveStateDir,
   getDataRoot,
   getLedgerPath,
@@ -38,9 +37,19 @@ function safeLstat(targetPath) {
   }
 }
 
-function resolveTrustedArchiveRoot(cfg, dataRoot) {
-  const rawRoot = cfg.archive?.root ? String(cfg.archive.root).trim() : '';
-  const root = rawRoot ? normalizeFsPath(rawRoot) : getArchivesRoot(dataRoot);
+function resolveTrustedArchiveRoot(cfg, archiveDir = null) {
+  const rawRoot = String(archiveDir || cfg.archive?.root || '').trim();
+  if (!rawRoot) {
+    throw new DaytraceError(
+      'ARCHIVE_DIR_REQUIRED',
+      'Archive destination directory is required. Pass --dir <path>.',
+      2
+    );
+  }
+  if (rawRoot.startsWith('\\\\') || rawRoot.startsWith('//')) {
+    throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Network/UNC paths are not allowed for personal archives.', 3);
+  }
+  const root = normalizeFsPath(rawRoot);
   if (!root) {
     throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Archive root directory is empty.', 2);
   }
@@ -260,6 +269,7 @@ function cleanPersonal(text, privacy, maxLength = 400) {
 function buildPersonalArchiveData({
   bookId,
   dataRoot,
+  archiveDir = null,
   period,
   anchorDay,
   sources = null,
@@ -270,7 +280,7 @@ function buildPersonalArchiveData({
 }) {
   const safeBook = sanitizeBookId(bookId);
   const cfg = readBookConfig(safeBook, dataRoot);
-  const archiveRoot = resolveTrustedArchiveRoot(cfg, dataRoot);
+  const archiveRoot = resolveTrustedArchiveRoot(cfg, archiveDir);
   const periodInfo = resolveArchivePeriod({
     period,
     anchorDay,
@@ -499,6 +509,7 @@ function buildPersonalArchiveData({
 export function previewArchive({
   bookId = 'work',
   dataRoot = getDataRoot(),
+  archiveDir = null,
   period = 'week',
   anchorDay = null,
   sources = null,
@@ -510,6 +521,7 @@ export function previewArchive({
   const data = buildPersonalArchiveData({
     bookId,
     dataRoot,
+    archiveDir,
     period,
     anchorDay,
     sources,
@@ -533,6 +545,7 @@ export function previewArchive({
     v: 1,
     kind: 'archive_preview',
     bookId: data.bookId,
+    archiveRoot: data.archiveRoot,
     period: data.periodInfo.period,
     startDay: data.periodInfo.startDay,
     endDay: data.periodInfo.endDay,
@@ -552,6 +565,7 @@ export function previewArchive({
 export function writeArchive({
   bookId = 'work',
   dataRoot = getDataRoot(),
+  archiveDir = null,
   period = 'week',
   anchorDay = null,
   sources = null,
@@ -571,7 +585,7 @@ export function writeArchive({
 
   const safeBook = sanitizeBookId(bookId);
   const cfgForLock = readBookConfig(safeBook, dataRoot);
-  const archiveRootForLock = resolveTrustedArchiveRoot(cfgForLock, dataRoot);
+  const archiveRootForLock = resolveTrustedArchiveRoot(cfgForLock, archiveDir);
   const periodForLock = resolveArchivePeriod({
     period,
     anchorDay,
@@ -593,6 +607,7 @@ export function writeArchive({
     const data = buildPersonalArchiveData({
       bookId,
       dataRoot,
+      archiveDir,
       period,
       anchorDay,
       sources,
@@ -701,6 +716,7 @@ export function writeArchive({
         writeArchiveState(data.statePath, {
           version: 1,
           bookId: data.bookId,
+          archiveRootKey: canonicalPathKey(data.archiveRoot),
           period: data.periodInfo.period,
           startDay: data.periodInfo.startDay,
           endDay: data.periodInfo.endDay,
@@ -720,6 +736,7 @@ export function writeArchive({
         kind: 'archive_write',
         status: 'updated',
         bookId: data.bookId,
+        archiveRoot: data.archiveRoot,
         period: data.periodInfo.period,
         startDay: data.periodInfo.startDay,
         endDay: data.periodInfo.endDay,
@@ -741,6 +758,7 @@ export function writeArchive({
       writeArchiveState(data.statePath, {
         version: 1,
         bookId: data.bookId,
+        archiveRootKey: canonicalPathKey(data.archiveRoot),
         period: data.periodInfo.period,
         startDay: data.periodInfo.startDay,
         endDay: data.periodInfo.endDay,
@@ -759,6 +777,7 @@ export function writeArchive({
       kind: 'archive_write',
       status: 'created',
       bookId: data.bookId,
+      archiveRoot: data.archiveRoot,
       period: data.periodInfo.period,
       startDay: data.periodInfo.startDay,
       endDay: data.periodInfo.endDay,
@@ -772,10 +791,20 @@ export function writeArchive({
   }
 }
 
-export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period = null } = {}) {
+export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), archiveDir = null, period = null } = {}) {
   const safeBook = sanitizeBookId(bookId);
   const cfg = readBookConfig(safeBook, dataRoot);
-  const archiveRoot = resolveTrustedArchiveRoot(cfg, dataRoot);
+  if (!String(archiveDir || cfg.archive?.root || '').trim()) {
+    return {
+      v: 1,
+      kind: 'archive_list',
+      bookId: safeBook,
+      archiveRoot: null,
+      archives: [],
+    };
+  }
+  const archiveRoot = resolveTrustedArchiveRoot(cfg, archiveDir);
+  const rootKey = canonicalPathKey(archiveRoot);
   const stateDir = getArchiveStateDir(dataRoot);
   const entries = [];
 
@@ -785,6 +814,18 @@ export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period
       const st = readArchiveState(path.join(stateDir, file));
       if (!st || st.bookId !== safeBook) continue;
       if (period && st.period !== period) continue;
+      if (st.archiveRootKey) {
+        if (st.archiveRootKey !== rootKey) continue;
+      } else {
+        const expectedFile = `${archiveStateKey({
+          bookId: safeBook,
+          archiveRoot,
+          period: st.period,
+          startDay: st.startDay,
+          endDay: st.endDay,
+        })}.json`;
+        if (file !== expectedFile) continue;
+      }
       const targetPath = path.join(archiveRoot, st.relPath);
       assertNoSymlinkInChain(archiveRoot, targetPath);
       const exists = Boolean(safeLstat(targetPath));
@@ -811,47 +852,6 @@ export function listArchives({ bookId = 'work', dataRoot = getDataRoot(), period
     kind: 'archive_list',
     bookId: safeBook,
     archiveRoot,
-    archiveRootConfigured: Boolean(cfg.archive?.root && String(cfg.archive.root).trim()),
     archives: entries,
-  };
-}
-
-export function setArchiveRoot({
-  bookId = 'work',
-  dataRoot = getDataRoot(),
-  rootPath = null,
-  useDefault = false,
-} = {}) {
-  if (readSettings(dataRoot).safeMode) {
-    throw new DaytraceError(
-      'SAFE_MODE_ACTIVE',
-      'Safe mode is active (mode safe). Archive settings changes are paused; run "mode normal" to re-enable.',
-      3
-    );
-  }
-  const hasCustomPath = Boolean(rootPath && String(rootPath).trim());
-  if (useDefault && hasCustomPath) {
-    throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Cannot combine a directory path with --default.', 2);
-  }
-  const safeBook = sanitizeBookId(bookId);
-  const cfg = readBookConfig(safeBook, dataRoot);
-  const defaultRoot = resolveTrustedArchiveRoot({ ...cfg, archive: { ...(cfg.archive || {}), root: '' } }, dataRoot);
-  const rawInput = useDefault ? defaultRoot : String(rootPath || '').trim();
-  if (!rawInput) {
-    throw new DaytraceError('INVALID_ARCHIVE_ROOT', 'Archive root directory is required (or pass --default).', 2);
-  }
-  const resolved = resolveTrustedArchiveRoot({ ...cfg, archive: { ...(cfg.archive || {}), root: rawInput } }, dataRoot);
-  cfg.archive = {
-    ...(cfg.archive || {}),
-    root: resolved,
-  };
-  writeBookConfig(cfg, safeBook, dataRoot);
-  return {
-    v: 1,
-    kind: 'archive_set_root',
-    bookId: safeBook,
-    archiveRoot: resolved,
-    archiveRootConfigured: true,
-    isDefault: canonicalPathKey(resolved) === canonicalPathKey(defaultRoot),
   };
 }

@@ -4,7 +4,7 @@
 
 ## 1. 目录结构与 Obsidian 兼容
 
-默认保存在本机应用数据目录的 `archives/` 下；首次归档前应询问用户希望存放的本机目录与归档节奏，并用 `archive set-root` 写入配置（拒绝网络共享与符号链接）：
+脚本不预设隐蔽的系统默认目录：由调用方结合当前目录权限与用户意图通过 `--dir <目标目录>` 显式指定本机目录（也兼容在账本 `config.json` 中手动配置 `archive.root`；均拒绝网络共享与符号链接）：
 
 ```text
 <archiveRoot>/
@@ -23,19 +23,15 @@
 ## 2. 常用命令
 
 ```bash
-# 查看已生成的个人周/月档案清单、目录确认状态与手改状态
-node <SKILL_DIR>/scripts/daytrace.mjs archive list --book work --json
-
-# 保存用户指定的本地归档目录（或显式确认沿用默认目录，以后不再重复询问）
-node <SKILL_DIR>/scripts/daytrace.mjs archive set-root "D:\Notes\daytrace" --book work
-node <SKILL_DIR>/scripts/daytrace.mjs archive set-root --default --book work
+# 查看指定目录下已生成的个人周/月档案清单与手改状态
+node <SKILL_DIR>/scripts/daytrace.mjs archive list --dir "<目标目录>" --book work --json
 
 # 只读预览某周/某月即将归档的元数据（仅返回计数与路径，绝不回传私密正文给模型）
-node <SKILL_DIR>/scripts/daytrace.mjs archive preview --book work --period week --day 2026-12-26
+node <SKILL_DIR>/scripts/daytrace.mjs archive preview --dir "<目标目录>" --book work --period week --day 2026-12-26
 
-# 写入/更新本周或本月个人档案
-node <SKILL_DIR>/scripts/daytrace.mjs archive write --book work --period week
-node <SKILL_DIR>/scripts/daytrace.mjs archive write --book work --period month
+# 写入/更新本周或本月个人档案到目标目录
+node <SKILL_DIR>/scripts/daytrace.mjs archive write --dir "<目标目录>" --book work --period week
+node <SKILL_DIR>/scripts/daytrace.mjs archive write --dir "<目标目录>" --book work --period month
 ```
 
 ## 3. 重跑幂等与手改保护

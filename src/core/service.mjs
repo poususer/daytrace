@@ -5,7 +5,6 @@ import { AGENT_ADAPTERS, GIT_ADAPTER } from '../adapters/index.mjs';
 import {
   listArchives as listArchivesCore,
   previewArchive as previewArchiveCore,
-  setArchiveRoot as setArchiveRootCore,
   writeArchive as writeArchiveCore,
 } from './archive.mjs';
 import { buildDraftBrief as buildDraftBriefCore } from './brief.mjs';
@@ -299,16 +298,6 @@ export function listArchives(options = {}) {
   const dataRoot = options.dataRoot || getDataRoot();
   const resolvedBook = resolveBookId(options.bookId, dataRoot);
   return listArchivesCore({
-    ...options,
-    bookId: resolvedBook,
-    dataRoot,
-  });
-}
-
-export function setArchiveRoot(options = {}) {
-  const dataRoot = options.dataRoot || getDataRoot();
-  const resolvedBook = resolveBookId(options.bookId, dataRoot);
-  return setArchiveRootCore({
     ...options,
     bookId: resolvedBook,
     dataRoot,
