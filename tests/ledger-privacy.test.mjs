@@ -522,14 +522,14 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
       visibility: 'reportable',
     });
 
-    // Vague activity under general must be held back into authorCheckItems, NOT leaked to external report/pack
+    // Bare generic placeholder under general must be held back into authorCheckItems, NOT leaked to external report/pack
     addNote({
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
       project: 'general',
       stage: 'note',
-      summary: '后端联调测试',
+      summary: '架构与联调',
       visibility: 'reportable',
     });
 
@@ -576,7 +576,7 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
       validFrom: '2026-12-26',
     });
 
-    // Day report (general vs handoff): ambiguous "后端联调测试" held in authorCheckItems
+    // Day report (general vs handoff): bare generic "架构与联调" held in authorCheckItems
     const dayGeneral = generateReport({
       bookId: 'work',
       dataRoot: root,
@@ -588,9 +588,9 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
     assert.match(dayGeneral.content, /对局游戏《璀璨宝石》/);
     assert.match(dayGeneral.content, /跨境电商管理系统/);
     assert.match(dayGeneral.content, /视频阅读插件/);
-    assert.doesNotMatch(dayGeneral.content, /后端联调测试/);
+    assert.doesNotMatch(dayGeneral.content, /架构与联调/);
     assert.equal(dayGeneral.authorCheckItems.length, 1);
-    assert.equal(dayGeneral.authorCheckItems[0].summary, '后端联调测试');
+    assert.equal(dayGeneral.authorCheckItems[0].summary, '架构与联调');
 
     const dayHandoff = generateReport({
       bookId: 'work',
@@ -602,7 +602,7 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
     });
     assert.match(dayHandoff.content, /工作交接/);
     assert.match(dayHandoff.content, /\*\*开发准备\/已定结论｜跨境电商管理系统\*\*/);
-    assert.doesNotMatch(dayHandoff.content, /后端联调测试/);
+    assert.doesNotMatch(dayHandoff.content, /架构与联调/);
 
     // Single-project scoped report only includes crossborder-erp; unknown project fails closed
     const scoped = generateReport({
@@ -643,7 +643,7 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
     assert.equal(packV2.pack.authorCheckCount, 1);
     assert.ok(packV2.pack.projects.some((p) => p.subject === '对局游戏《璀璨宝石》'));
     assert.ok(packV2.pack.facts.some((f) => /其余性能压测尚未覆盖$/.test(f.qualifier || '')));
-    assert.equal(JSON.stringify(packV2.pack).includes('后端联调测试'), false);
+    assert.equal(JSON.stringify(packV2.pack).includes('架构与联调'), false);
 
     // Shareable today view hides private/pending items and ambiguous checks
     addNote({
@@ -663,7 +663,7 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
     });
     assert.equal(shareable.view, 'shareable');
     assert.equal(JSON.stringify(shareable).includes('TOP_SECRET_PRIVATE_NOTE'), false);
-    assert.equal(JSON.stringify(shareable).includes('后端联调测试'), false);
+    assert.equal(JSON.stringify(shareable).includes('架构与联调'), false);
 
     // Disable context from 2026-12-26 -> 12-24 still has phrase, 12-26 stops using phrase
     disableProjectContext({
@@ -705,7 +705,7 @@ test('reader context: project_context versioning/disable/revoke, ambiguous item 
   }
 });
 
-test('review regressions: lead line honors redactPatterns, multi-rev context revoke marks cross-day reports stale, vague variants isolated, rollback-then-verified shows latest, and pack guards', async () => {
+test('report & context boundaries: lead line honors redactPatterns, multi-rev context revoke marks cross-day reports stale, bare placeholders isolated, rollback-then-verified shows latest, and pack guards', async () => {
   const { buildSanitizedModelPack, prepareReportPlan } = await import('../src/core/reporter.mjs');
   const { setProjectContext } = await import('../src/core/service.mjs');
 
@@ -816,14 +816,14 @@ test('review regressions: lead line honors redactPatterns, multi-rev context rev
     });
     assert.doesNotMatch(afterRevoke.content, /内部清算引擎/);
 
-    // 3. Vague activity variants under general must be isolated into authorCheckItems
+    // 3. Bare generic placeholders under general must be isolated into authorCheckItems structurally
     addNote({
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
       project: 'general',
       stage: 'note',
-      summary: '继续跟进接口联调',
+      summary: '联调',
       visibility: 'reportable',
     });
     addNote({
@@ -832,7 +832,7 @@ test('review regressions: lead line honors redactPatterns, multi-rev context rev
       day: '2026-12-26',
       project: 'general',
       stage: 'note',
-      summary: '联调测试（第一阶段）',
+      summary: '日常',
       visibility: 'reportable',
     });
     const dayCheck = generateReport({
@@ -842,8 +842,8 @@ test('review regressions: lead line honors redactPatterns, multi-rev context rev
       anchorDay: '2026-12-26',
       audience: 'wechat',
     });
-    assert.doesNotMatch(dayCheck.content, /继续跟进接口联调/);
-    assert.doesNotMatch(dayCheck.content, /联调测试（第一阶段）/);
+    assert.doesNotMatch(dayCheck.content, /- 联调/);
+    assert.doesNotMatch(dayCheck.content, /- 日常/);
     assert.equal(dayCheck.authorCheckItems.length, 2);
 
     // 4. Weekly report: committed -> rolled_back -> verified should report latest verified state while keeping timeline

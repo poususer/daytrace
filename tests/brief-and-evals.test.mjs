@@ -262,7 +262,7 @@ test('idempotency & authorship regressions: repeated confirm does not duplicate 
   }
 });
 
-test('ambiguous classifier keeps specific parenthetical subjects while holding back stage-only parens', () => {
+test('structural ambiguous guard keeps concrete summaries under general while holding back bare placeholder labels', () => {
   const plan = prepareReportPlan({
     period: 'day',
     rangeStart: '2026-12-26',
@@ -290,7 +290,7 @@ test('ambiguous classifier keeps specific parenthetical subjects while holding b
         effective_day: '2026-12-26',
         stage: 'explored',
         visibility: 'reportable',
-        summary: '后端联调测试（第一阶段）',
+        summary: '联调',
       },
     ],
   });
@@ -407,11 +407,11 @@ test('brief zero-confirmation flow: read-only (no SQLite created), respects tomb
   }
 });
 
-test('evals/evals.json and all 4 synthetic fixtures run cleanly through brief with strict budget and zero privacy leaks', () => {
+test('evals/evals.json and synthetic fixtures run cleanly through brief with strict budget and zero privacy leaks', () => {
   const evalsPath = path.resolve('evals/evals.json');
   const evalSpec = JSON.parse(fs.readFileSync(evalsPath, 'utf8'));
   assert.equal(evalSpec.skill_name, 'daytrace');
-  assert.equal(evalSpec.evals.length, 4);
+  assert.equal(evalSpec.evals.length, 5);
 
   const root = makeTempDir('daytrace-evals-');
   try {
@@ -487,7 +487,7 @@ test('evals/evals.json and all 4 synthetic fixtures run cleanly through brief wi
   }
 });
 
-test('review regressions: brief keeps existing SQLite bit-identical, enforces CLI stdout max-bytes, sources all includes git, bad JSONL lines degrade, retracted confirm fails closed, and confirmed obs are not duplicated in brief', () => {
+test('brief read-only integrity: SQLite stays bit-identical, stdout fits max-bytes, sources all includes git, bad JSONL degrades, and confirmed obs are deduplicated', () => {
   const root = makeTempDir('daytrace-rev-reg-');
   const repoDir = makeTempDir('daytrace-rev-repo-');
   const eventsPath = path.join(root, 'bad-and-good.jsonl');
@@ -636,7 +636,7 @@ test('review regressions: brief keeps existing SQLite bit-identical, enforces CL
   }
 });
 
-test('rereview regressions: same-name repo isolation, confirmedFacts max-bytes budget, trimmed private visibility, safe projectScope alias, and unknown --sources guard', () => {
+test('brief scoping & budget boundaries: same-name repo isolation, confirmedFacts budget, trimmed private visibility, safe projectScope alias, and unknown --sources guard', () => {
   const root = makeTempDir('daytrace-rr2-');
   const dirA = path.join(root, 'a', 'importer-core');
   const dirB = path.join(root, 'b', 'importer-core');
@@ -740,7 +740,7 @@ test('rereview regressions: same-name repo isolation, confirmedFacts max-bytes b
   }
 });
 
-test('rereview round-3 regressions: events-file root isolation, same-day newest fact wins, long rollback suppresses older positive fact, multi-gap 512 budget, and zero-byte wal creates no shm', () => {
+test('brief root isolation & ordering guarantees: events-file root scope, same-day newest fact wins, long rollback suppresses older positive fact, multi-gap 512 budget, and zero-byte wal', () => {
   const root = makeTempDir('daytrace-rr3-');
   const repoA = path.join(root, 'a', 'importer-core');
   const repoB = path.join(root, 'b', 'importer-core');

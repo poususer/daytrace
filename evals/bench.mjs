@@ -194,7 +194,7 @@ function runCheck(suiteName) {
   return { suite: suite.suite, total: suite.cases.length, passed, failed: failures.length, failures };
 }
 
-function runPlan({ suiteName, baseline = '2a8fa07', repeat = 3, outDir = '.eval-run' }) {
+function runPlan({ suiteName, baseline = 'HEAD', repeat = 3, outDir = '.eval-run' }) {
   const suite = loadSuite(suiteName);
   const absOut = path.resolve(outDir);
   fs.mkdirSync(absOut, { recursive: true });
@@ -248,6 +248,49 @@ function runBlind(runDir) {
   return { pairs: pairs.length };
 }
 
+function runTriggers(filePath = path.resolve('evals', 'trigger-evals.json')) {
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Trigger eval file not found: ${filePath}`);
+  }
+  const items = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (!Array.isArray(items) || items.length < 10) {
+    throw new Error('Trigger eval set must be an array with at least 10 queries.');
+  }
+  const seen = new Set();
+  const failures = [];
+  let positives = 0;
+  let negatives = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const q = String(it?.query || '').trim();
+    if (q.length < 10) {
+      failures.push({ index: i, id: it?.id || i, reason: 'Query is too short/abstract (<10 chars).' });
+    }
+    if (seen.has(q)) {
+      failures.push({ index: i, id: it?.id || i, reason: 'Duplicate trigger query.' });
+    }
+    seen.add(q);
+    if (typeof it?.should_trigger !== 'boolean') {
+      failures.push({ index: i, id: it?.id || i, reason: 'Missing boolean should_trigger field.' });
+    } else if (it.should_trigger) {
+      positives++;
+    } else {
+      negatives++;
+    }
+  }
+  if (positives < 8 || negatives < 8) {
+    failures.push({ index: -1, id: 'balance', reason: `Expected >=8 positive and >=8 negative queries, got +${positives}/-${negatives}.` });
+  }
+  return {
+    file: path.relative(process.cwd(), filePath).replace(/\\/g, '/'),
+    total: items.length,
+    positives,
+    negatives,
+    passed: failures.length === 0,
+    failures,
+  };
+}
+
 function main() {
   const { positionals, flags } = parseArgs(process.argv.slice(2));
   const cmd = positionals[0] || 'check';
@@ -259,10 +302,16 @@ function main() {
     if (res.failed > 0) process.exitCode = 1;
     return;
   }
+  if (cmd === 'triggers') {
+    const res = runTriggers(flags.file ? path.resolve(String(flags.file)) : undefined);
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    if (!res.passed) process.exitCode = 1;
+    return;
+  }
   if (cmd === 'plan') {
     const res = runPlan({
       suiteName,
-      baseline: flags.baseline ? String(flags.baseline) : '2a8fa07',
+      baseline: flags.baseline ? String(flags.baseline) : 'HEAD',
       repeat: flags.repeat ? Number(flags.repeat) : 3,
       outDir: flags.out ? String(flags.out) : '.eval-run',
     });
@@ -274,7 +323,7 @@ function main() {
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
     return;
   }
-  throw new Error(`Unknown bench command "${cmd}". Expected check | plan | blind.`);
+  throw new Error(`Unknown bench command "${cmd}". Expected check | triggers | plan | blind.`);
 }
 
 main();

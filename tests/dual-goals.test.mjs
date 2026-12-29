@@ -36,7 +36,7 @@ function runCli(args, env, input = undefined) {
   });
 }
 
-test('company/1 brief & compose: pragmatic acceptance, rollback protection, jargon/metric rejection, digest drift, and safe mode', () => {
+test('company/1 brief & compose: pragmatic acceptance, rollback protection, structural syntax hygiene, digest drift, and safe mode', () => {
   const root = makeTempDir('daytrace-comp-');
   const eventsPath = path.join(root, 'events.jsonl');
   try {
@@ -237,7 +237,7 @@ test('company/1 brief & compose: pragmatic acceptance, rollback protection, jarg
   }
 });
 
-test('template/1 validation: imports valid template, applies to company brief/compose, and rejects unsafe fields or state-forging titles', () => {
+test('template/1 validation: imports valid template, applies to company brief/compose, and rejects unsupported fields or unsafe title payloads', () => {
   const root = makeTempDir('daytrace-tpl-');
   const validPath = path.join(root, 'team-week.json');
   const badFieldPath = path.join(root, 'bad-field.json');
@@ -518,7 +518,7 @@ test('CLI dual-output end-to-end & evals/bench.mjs check --suite dual-v1 passes 
   }
 });
 
-test('review regressions (all 11 blockers): empty proposal, risk semantics, internal #id strip, negation acceptance, NFKC bypasses, global safe mode, hard maxChars/mustKeep, universal allowlist, pre-mkdir junction block, and strict template types', () => {
+test('company/1 & archive/1 boundary guards: empty proposal, risk anchoring, global safe mode, hard limits, allowlist, and junction protection', () => {
   const root = makeTempDir('daytrace-rev11-');
   const eventsPath = path.join(root, 'events.jsonl');
   const outsideDir = makeTempDir('daytrace-outside-');
@@ -1169,6 +1169,210 @@ test('hard structural invariants: structured slots, pragmatic Orca done accept, 
     } finally {
       fs.rmSync(allowRoot2, { recursive: true, force: true });
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('company/1 real-data ergonomics: no DevOps close-note bleed, unrooted/rooted project merge, multi-project fairness, lean cards, BOM tolerance, and trigger evals', () => {
+  const root = makeTempDir('daytrace-ergo-');
+  const repoGem = path.join(root, 'gem-trade');
+  const repoA = path.join(root, 'a', 'importer-core');
+  const repoB = path.join(root, 'b', 'importer-core');
+  fs.mkdirSync(repoGem, { recursive: true });
+  fs.mkdirSync(repoA, { recursive: true });
+  fs.mkdirSync(repoB, { recursive: true });
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    const nowMs = new Date('2026-12-26T20:00:00+08:00').getTime();
+
+    // 1. Positive Orca done close_note (with CD Run / sha / PASS) lands in accepted WITHOUT polluting compose body or fallback,
+    //    while unrooted Orca item & rooted Git commit for the same unique project ("gem-trade") can merge cleanly.
+    const evPath = path.join(root, 'ergo-events.jsonl');
+    const bomPrefix = '\uFEFF';
+    const events = [
+      {
+        time: '2026-12-26T10:00:00+08:00',
+        id: 'orca-acc-ops',
+        project: 'gem-trade',
+        actor: 'self',
+        kind: 'orca.item',
+        label: '行动记录新增宝石与折扣展示',
+        detail: 'Orca 事项 #150 (done) · 结单备注: 当前即最终验收回合,CD Run 51896706067 全绿且公网冒烟 PASS (sha-6ca4136)',
+      },
+      {
+        time: '2026-12-26T11:00:00+08:00',
+        id: 'orca-prog-unrooted',
+        project: 'gem-trade',
+        actor: 'self',
+        kind: 'orca.item',
+        label: '落地公网安全底座第一期',
+      },
+      {
+        time: '2026-12-26T11:30:00+08:00',
+        id: 'git-prog-rooted',
+        project: 'gem-trade',
+        projectRoot: repoGem,
+        actor: 'self',
+        kind: 'git.commit',
+        label: 'fix(ci): 隔离微基准防抖',
+      },
+      {
+        time: '2026-12-26T12:00:00+08:00',
+        id: 'same-a',
+        project: 'importer-core',
+        projectRoot: repoA,
+        actor: 'self',
+        kind: 'git.commit',
+        label: '提交甲仓库改动',
+      },
+      {
+        time: '2026-12-26T12:05:00+08:00',
+        id: 'same-b',
+        project: 'importer-core',
+        projectRoot: repoB,
+        actor: 'self',
+        kind: 'git.commit',
+        label: '提交乙仓库改动',
+      },
+    ];
+    fs.writeFileSync(evPath, bomPrefix + events.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+
+    const brief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: evPath,
+      nowMs,
+    });
+
+    // templateRef exposes effective limits for first-turn planning
+    assert.equal(brief.templateRef.maxItems, 5);
+    assert.equal(brief.templateRef.maxChars, 1200);
+    // Lean card payload omits null/false optional keys
+    const gitGemCard = brief.cards.find((c) => c.sourceType === 'git.commit' && c.project === 'gem-trade');
+    assert.equal('mustKeep' in gitGemCard, false);
+    assert.equal('qualifier' in gitGemCard, false);
+    assert.equal('nextStep' in gitGemCard, false);
+
+    const accCard = brief.cards.find((c) => c.slot === 'accepted');
+    const orcaGemCard = brief.cards.find((c) => c.sourceType === 'orca.item' && c.slot === 'progress');
+    const sameACard = brief.cards.find((c) => c.summary.includes('甲仓库'));
+    const sameBCard = brief.cards.find((c) => c.summary.includes('乙仓库'));
+
+    // Merging unrooted Orca item + rooted Git commit of the same unique project succeeds via CLI (including BOM input),
+    // and positive DevOps close_note is NOT glued onto the manager's WeChat line!
+    const env = { DAYTRACE_HOME: root };
+    const cliBrief = JSON.parse(
+      runCli(['brief', '--profile', 'company', '--day', '2026-12-26', '--sources', 'none', '--events-file', evPath], env)
+    );
+    const cliAcc = cliBrief.cards.find((c) => c.slot === 'accepted');
+    const cliOrcaGem = cliBrief.cards.find((c) => c.sourceType === 'orca.item' && c.slot === 'progress');
+    const cliGitGem = cliBrief.cards.find((c) => c.sourceType === 'git.commit' && c.project === 'gem-trade');
+    const propPath = path.join(root, 'bom-proposal.json');
+    fs.writeFileSync(
+      propPath,
+      bomPrefix +
+        JSON.stringify({
+          v: 1,
+          asOf: cliBrief.asOf,
+          digest: cliBrief.digest,
+          items: [
+            { refs: [cliAcc.ref], object: '在线对战页面', change: '上线行动记录宝石与折扣展示功能' },
+            { refs: [cliOrcaGem.ref, cliGitGem.ref], object: '在线对战安全与检查', change: '推进公网安全底座并提交检查防误报代码' },
+          ],
+        }),
+      'utf8'
+    );
+    const composed = JSON.parse(
+      runCli(
+        ['compose', '--profile', 'company', '--input', propPath, '--day', '2026-12-26', '--sources', 'none', '--events-file', evPath],
+        env
+      )
+    );
+    assert.equal(composed.status, 'approved');
+    assert.match(composed.body, /在线对战页面：上线行动记录宝石与折扣展示功能/);
+    assert.equal(composed.body.includes('CD Run'), false);
+    assert.equal(composed.body.includes('sha-6ca4136'), false);
+    assert.equal(composed.body.includes('PASS'), false);
+
+    // Two distinct same-name repos (a/importer-core vs b/importer-core) STILL reject CROSS_PROJECT_MERGE
+    const badSameName = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: evPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: brief.asOf,
+        digest: brief.digest,
+        items: [{ refs: [sameACard.ref, sameBCard.ref], object: '导入服务', change: '合并两个同名仓库改动' }],
+      },
+    });
+    assert.equal(badSameName.status, 'rejected');
+    assert.ok(badSameName.issues.some((i) => i.code === 'CROSS_PROJECT_MERGE'));
+
+    // 2. Multi-project fairness: afternoon commit burst on noisy-proj cannot starve morning-proj,
+    //    and concrete git.commit work ranks ahead of low-signal agent.session chatter.
+    const fairPath = path.join(root, 'fair.jsonl');
+    const fairEvents = [
+      { time: '2026-12-26T09:00:00+08:00', id: 'm1', project: 'morning-proj', actor: 'self', kind: 'git.commit', label: '上午关键订单导出修复提交' },
+      { time: '2026-12-26T18:30:00+08:00', id: 's1', project: 'chat-chatter', actor: 'self', kind: 'agent.session', label: '杂项临时对话会话记录' },
+    ];
+    for (let k = 1; k <= 12; k++) {
+      fairEvents.push({
+        time: `2026-12-26T17:${String(k).padStart(2, '0')}:00+08:00`,
+        id: `n${k}`,
+        project: 'noisy-proj',
+        actor: 'self',
+        kind: 'git.commit',
+        label: `下午高频微调提交第${k}次用于测试多项目公平轮询预算占用`,
+      });
+    }
+    fs.writeFileSync(fairPath, fairEvents.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+    const fairBrief = buildCompanyBrief({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: fairPath,
+      maxBytes: 1800,
+      nowMs,
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(fairBrief), 'utf8') + 1 <= 1800);
+    assert.ok(fairBrief.cards.some((c) => c.project === 'morning-proj'), 'morning-proj must not be starved by noisy-proj');
+    assert.ok(fairBrief.cards.some((c) => c.project === 'noisy-proj'));
+    const firstChatIdx = fairBrief.cards.findIndex((c) => c.project === 'chat-chatter');
+    const morningIdx = fairBrief.cards.findIndex((c) => c.project === 'morning-proj');
+    assert.ok(firstChatIdx === -1 || morningIdx < firstChatIdx, 'concrete git commit must outrank agent.session');
+
+    // 3. BOM-prefixed template JSON validates cleanly
+    const bomTplPath = path.join(root, 'bom-tpl.json');
+    fs.writeFileSync(
+      bomTplPath,
+      bomPrefix +
+        JSON.stringify({
+          v: 1,
+          id: 'bom-tpl',
+          sections: [
+            { slot: 'accepted', title: '验收' },
+            { slot: 'progress', title: '推进' },
+            { slot: 'riskNext', title: '风险' },
+          ],
+        }),
+      'utf8'
+    );
+    assert.equal(checkTemplateFile(bomTplPath).template.id, 'bom-tpl');
+
+    // 4. Trigger evaluation suite passes schema & balance checks
+    const trigOut = JSON.parse(execFileSync(process.execPath, [BENCH_PATH, 'triggers'], { encoding: 'utf8' }));
+    assert.equal(trigOut.passed, true);
+    assert.equal(trigOut.total, 20);
+    assert.equal(trigOut.positives, 10);
+    assert.equal(trigOut.negatives, 10);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

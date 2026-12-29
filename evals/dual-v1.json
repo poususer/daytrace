@@ -64,16 +64,17 @@
     },
     {
       "id": "dv-05",
-      "name": "pragmatic-orca-online-smoke-accept",
+      "name": "pragmatic-orca-online-smoke-accept-no-ops-noise",
       "kind": "publishable",
       "audience": "wechat",
       "period": "day",
       "day": "2026-12-26",
       "events": [
-        { "time": "2026-12-26T15:00:00+08:00", "id": "orca-1", "project": "gem-trade", "actor": "self", "kind": "orca.item", "label": "服务端重启自动恢复对局", "detail": "Orca 事项 #144 (done) · 结单备注: 线上冒烟已验证通过" }
+        { "time": "2026-12-26T15:00:00+08:00", "id": "orca-1", "project": "gem-trade", "actor": "self", "kind": "orca.item", "label": "服务端重启自动恢复对局", "detail": "Orca 事项 #144 (done) · 结单备注: 当前即最终验收回合,CD Run 51896706067 全绿且公网冒烟 PASS (sha-6ca4136)" }
       ],
       "goodProposalItem": { "refs": ["c1"], "object": "线上对战服务", "change": "上线服务器重启后自动恢复对局功能" },
-      "mustContain": ["【已验收成果】", "线上对战服务"]
+      "mustContain": ["【已验收成果】", "线上对战服务"],
+      "mustNotContain": ["CD Run", "sha-6ca4136", "PASS", "#144"]
     },
     {
       "id": "dv-06",
