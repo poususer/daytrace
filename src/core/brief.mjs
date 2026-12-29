@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { AGENT_ADAPTERS, GIT_ADAPTER } from '../adapters/index.mjs';
 import { Ledger, readBookConfig, readSettings } from './ledger.mjs';
 import { canonicalPathKey, getDataRoot, getLedgerPath, normalizeFsPath } from './paths.mjs';
@@ -17,8 +16,8 @@ import {
   weekRangeDays,
 } from './time.mjs';
 
-const MAX_CHECKPOINT_AGE_MS = 48 * 3600 * 1000;
-const SLEEP_LOOKBACK_MS = 36 * 3600 * 1000;
+export const MAX_CHECKPOINT_AGE_MS = 48 * 3600 * 1000;
+export const SLEEP_LOOKBACK_MS = 36 * 3600 * 1000;
 const DEFAULT_MAX_BYTES = 8192;
 
 const EVIDENCE_PRIORITY = {
@@ -30,7 +29,21 @@ const EVIDENCE_PRIORITY = {
   'git.dirty': 5,
 };
 
-function cleanSafe(text, privacy, maxLength = 240) {
+export class DaytraceError extends Error {
+  constructor(code, message, exitCode = 2, details = null) {
+    super(message);
+    this.name = 'DaytraceError';
+    this.code = code;
+    this.exitCode = exitCode;
+    this.details = details;
+  }
+}
+
+export function stripUtf8Bom(text) {
+  return typeof text === 'string' ? text.replace(/^\uFEFF/, '') : '';
+}
+
+export function cleanSafe(text, privacy, maxLength = 240) {
   return sanitizeText(text || '', {
     maxLength,
     redactPatterns: privacy?.redactPatterns || [],
@@ -39,9 +52,65 @@ function cleanSafe(text, privacy, maxLength = 240) {
   }).text;
 }
 
-function isBotOrGenericProject(name) {
+export function isBotOrGenericProject(name) {
   const n = String(name || '').trim().toLowerCase();
   return !n || n === 'general' || n === '通用' || n === 'orca' || n.startsWith('orca:');
+}
+
+export function matchesProjectScope(item, scopeProject) {
+  if (!scopeProject) return true;
+  // Strict identity checks first: if both sides carry project_id or canonical root, never fall back to basename matching.
+  if (item.project_id && scopeProject.id) {
+    return item.project_id === scopeProject.id;
+  }
+  const itemRoot = item.projectRoot || item.project_root || null;
+  const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
+  if (itemCanonical && scopeProject.canonical_key) {
+    return itemCanonical === scopeProject.canonical_key;
+  }
+  const names = [item.projectName, item.projectAlias, item.project_name, item.project_alias, item.project_slug]
+    .filter(Boolean)
+    .map((x) => String(x).trim().toLowerCase());
+  const targets = [scopeProject.slug, scopeProject.name, scopeProject.public_alias]
+    .filter(Boolean)
+    .map((x) => String(x).trim().toLowerCase());
+  return names.some((n) => targets.includes(n));
+}
+
+export function resolvePublicSubject(item, ledgerMaps, privacy) {
+  const itemRoot = item.projectRoot || item.project_root || null;
+  const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
+
+  let matched = null;
+  if (item.project_id && ledgerMaps.byId.has(item.project_id)) {
+    matched = ledgerMaps.byId.get(item.project_id);
+  } else if (itemCanonical && ledgerMaps.byCanonical.has(itemCanonical)) {
+    matched = ledgerMaps.byCanonical.get(itemCanonical);
+  } else if (!itemCanonical && item.projectName && ledgerMaps.byName.has(String(item.projectName).toLowerCase())) {
+    matched = ledgerMaps.byName.get(String(item.projectName).toLowerCase());
+  }
+
+  const rawSubject =
+    item.project_context_phrase ||
+    matched?.active_context_phrase ||
+    item.project_alias ||
+    item.projectAlias ||
+    matched?.public_alias ||
+    (!isBotOrGenericProject(item.project_name || item.projectName)
+      ? item.project_name || item.projectName
+      : null);
+
+  if (!rawSubject) return { subject: null, projectKey: null, approvedContext: false };
+  const safeSubject = cleanSafe(rawSubject, privacy, 100);
+  if (!safeSubject) return { subject: null, projectKey: null, approvedContext: false };
+  const projectKey = matched?.id || (itemCanonical ? `root:${itemCanonical}` : `name:${safeSubject.toLowerCase()}`);
+  const hasRoot = Boolean(itemCanonical || matched?.canonical_key);
+  return {
+    subject: safeSubject,
+    projectKey,
+    hasRoot,
+    approvedContext: Boolean(item.project_context_phrase || matched?.active_context_phrase),
+  };
 }
 
 function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} }) {
@@ -59,7 +128,7 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
 
   let raw;
   try {
-    raw = fs.readFileSync(resolved, 'utf8');
+    raw = stripUtf8Bom(fs.readFileSync(resolved, 'utf8'));
   } catch {
     return {
       sourceId: 'events-file',
@@ -160,7 +229,11 @@ export function collectReadOnlySources({
     } else {
       for (const id of normalized) {
         if (id !== 'git' && !validAdapterIds.has(id)) {
-          throw new Error(`Unknown source "${id}". Available: none, all, git, ${[...validAdapterIds].join(', ')}`);
+          throw new DaytraceError(
+            'INVALID_SOURCE',
+            `Unknown source "${id}". Available: none, all, git, ${[...validAdapterIds].join(', ')}`,
+            2
+          );
         }
       }
       allowedSources = new Set(normalized);
@@ -276,32 +349,12 @@ export function collectReadOnlySources({
   return { observations, gaps };
 }
 
-function matchesProjectScope(item, scopeProject) {
-  if (!scopeProject) return true;
-  // Strict identity checks first: if both sides carry project_id or canonical root, never fall back to basename matching!
-  if (item.project_id && scopeProject.id) {
-    return item.project_id === scopeProject.id;
-  }
-  const itemRoot = item.projectRoot || item.project_root || null;
-  const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
-  if (itemCanonical && scopeProject.canonical_key) {
-    return itemCanonical === scopeProject.canonical_key;
-  }
-  const names = [item.projectName, item.projectAlias, item.project_name, item.project_alias, item.project_slug]
-    .filter(Boolean)
-    .map((x) => String(x).trim().toLowerCase());
-  const targets = [scopeProject.slug, scopeProject.name, scopeProject.public_alias]
-    .filter(Boolean)
-    .map((x) => String(x).trim().toLowerCase());
-  return names.some((n) => targets.includes(n));
-}
-
 /**
- * Zero-confirmation, read-only, privacy-enforced drafting brief for LLMs/Agents.
- * Never persists unreviewed observations to SQLite, never exposes private facts/books/paths,
- * and enforces a strict byte budget without ever truncating qualifiers or dropping rollbacks.
+ * Shared read-only snapshot builder used by both `company/1` (`buildCompanyBrief`)
+ * and `brief v3` (`buildDraftBrief`). Guarantees identical windowing, checkpoint
+ * alignment, sleep-gap splitting, tombstone suppression, and project scope isolation.
  */
-export function buildDraftBrief({
+export function collectBriefSnapshot({
   bookId = 'work',
   dataRoot = getDataRoot(),
   period = 'day',
@@ -317,53 +370,61 @@ export function buildDraftBrief({
   runScan = true,
   maxBytes = DEFAULT_MAX_BYTES,
   nowMs = Date.now(),
+  allowInSafeMode = false,
+  failClosedOnLedgerError = false,
+  excludeNonSelf = false,
+  excludeGitDirty = false,
+  enforceRepoAllowlist = false,
 } = {}) {
-  const settings = readSettings(dataRoot);
-  if (settings.safeMode) {
-    const err = new Error(
-      'Safe mode is active (mode safe). External model briefs are paused; run "mode normal" to re-enable.'
+  if (!allowInSafeMode && readSettings(dataRoot).safeMode) {
+    throw new DaytraceError(
+      'SAFE_MODE_ACTIVE',
+      'Safe mode is active (mode safe). Model drafting, template changes, and archive writes are paused; run "mode normal" to re-enable.',
+      3
     );
-    err.code = 'SAFE_MODE_ACTIVE';
-    err.exitCode = 3;
-    throw err;
   }
 
   const safeAudience = normalizeAudience(audience);
   const safeReader = normalizeReader(reader);
   if (safeAudience === 'personal') {
-    throw new Error(
-      'Refusing to build an external drafting brief for "personal" audience (privacy guard). Use offline "export" or "report --audience personal --format text" instead.'
+    throw new DaytraceError(
+      'PRIVACY_DENIED',
+      'Refusing to build an external drafting brief for "personal" audience (privacy guard). Use personal archive or offline export instead.',
+      3
     );
   }
 
   const cfg = readBookConfig(bookId, dataRoot);
   if (cfg.allowExternalExport === false || cfg.bookId === 'personal') {
-    throw new Error(
-      `Refusing to export book "${cfg.bookId}" to an external model brief (book-level privacy guard).`
+    throw new DaytraceError(
+      'PRIVACY_DENIED',
+      `Refusing to export book "${cfg.bookId}" to an external model brief (book-level privacy guard).`,
+      3
     );
   }
 
-  const todayDay = formatLocalDay(nowMs);
   if ((startDay && !endDay) || (!startDay && endDay)) {
-    throw new Error('Both --from and --to must be provided together.');
+    throw new DaytraceError('INVALID_RANGE', 'Both --from and --to must be provided together.', 2);
   }
   if (startDay && endDay && String(startDay) > String(endDay)) {
-    throw new Error(`Invalid date range: --from (${startDay}) must be <= --to (${endDay}).`);
+    throw new DaytraceError('INVALID_RANGE', `Invalid date range: --from (${startDay}) must be <= --to (${endDay}).`, 2);
   }
+
   const parsedBudget = maxBytes === undefined || maxBytes === null ? DEFAULT_MAX_BYTES : Number(maxBytes);
   if (!Number.isFinite(parsedBudget) || parsedBudget < 512) {
-    throw new Error(`Invalid --max-bytes "${maxBytes}". Must be a number >= 512.`);
+    throw new DaytraceError('INVALID_BUDGET', `Invalid --max-bytes "${maxBytes}". Must be a number >= 512.`, 2);
   }
   const budget = Math.floor(parsedBudget);
 
+  const todayDay = formatLocalDay(nowMs);
   const effStartDay = startDay ? String(startDay) : null;
   const effEndDay = endDay ? String(endDay) : null;
   const hasExplicitRange = Boolean(effStartDay && effEndDay);
   const hasExplicitDay = Boolean(anchorDay);
   const resolvedAnchor = anchorDay || todayDay;
-  const ledgerExists = fs.existsSync(getLedgerPath(cfg.bookId, dataRoot));
+  const ledgerPath = getLedgerPath(cfg.bookId, dataRoot);
+  const ledgerExists = fs.existsSync(ledgerPath);
 
-  // Step 1: Read existing ledger state strictly read-only if it exists (zero writes to SQLite)
   let latestCheckpoint = null;
   let scopedProject = null;
   let scopedFromLiveOnly = false;
@@ -372,22 +433,28 @@ export function buildDraftBrief({
   let confirmedFacts = [];
   let storedPendingObs = [];
   let windowInfo;
-
   let scanStartMs;
   let scanEndMs;
   let factStartDay;
   let factEndDay;
-
-  const openExistingLedger = () => (ledgerExists ? new Ledger(cfg.bookId, dataRoot, { readOnly: true }) : null);
-
   let ledger = null;
   let ledgerUsable = true;
   let ledgerGap = null;
-  try {
-    ledger = openExistingLedger();
-  } catch {
-    ledger = null;
-    ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
+
+  if (ledgerExists) {
+    try {
+      ledger = new Ledger(cfg.bookId, dataRoot, { readOnly: true });
+    } catch (err) {
+      if (failClosedOnLedgerError) {
+        throw new DaytraceError(
+          'LEDGER_UNREADABLE',
+          `Existing ledger for "${cfg.bookId}" cannot be read; refusing company brief to protect suppression/retraction guarantees: ${err.message}`,
+          6
+        );
+      }
+      ledger = null;
+      ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
+    }
   }
 
   try {
@@ -399,8 +466,9 @@ export function buildDraftBrief({
           try {
             scopedProject = ledger.resolveProject(project);
           } catch (err) {
-            if (/Ambiguous project/i.test(err.message)) throw err;
-            // Project may exist only in live sources (not yet persisted to SQLite)
+            if (/Ambiguous project/i.test(err.message)) {
+              throw new DaytraceError('AMBIGUOUS_PROJECT', err.message, 2);
+            }
             scopedProject = {
               id: null,
               slug: String(project).trim().toLowerCase(),
@@ -418,8 +486,14 @@ export function buildDraftBrief({
           }
         }
       } catch (err) {
-        if (/Ambiguous project/i.test(err.message)) throw err;
-        // Local ledger became unreadable mid-read: degrade to a data gap instead of failing the whole brief.
+        if (err instanceof DaytraceError) throw err;
+        if (failClosedOnLedgerError) {
+          throw new DaytraceError(
+            'LEDGER_UNREADABLE',
+            `Failed reading suppression/fact state from "${cfg.bookId}" ledger: ${err.message}`,
+            6
+          );
+        }
         ledgerUsable = false;
         ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
         suppressedKeys = new Set();
@@ -487,11 +561,7 @@ export function buildDraftBrief({
       scanEndMs = nowMs + 1;
       factStartDay = addDays(todayDay, -1);
       factEndDay = todayDay;
-      windowInfo = {
-        mode: 'rolling',
-        startDay: todayDay,
-        endDay: todayDay,
-      };
+      windowInfo = { mode: 'rolling', startDay: todayDay, endDay: todayDay };
     }
 
     if (ledger && ledgerUsable && !scopedFromLiveOnly) {
@@ -524,7 +594,14 @@ export function buildDraftBrief({
             label: o.label,
             detail: o.detail,
           }));
-      } catch {
+      } catch (err) {
+        if (failClosedOnLedgerError) {
+          throw new DaytraceError(
+            'LEDGER_UNREADABLE',
+            `Failed reading facts/observations from "${cfg.bookId}" ledger: ${err.message}`,
+            6
+          );
+        }
         ledgerUsable = false;
         ledgerGap = { source: 'Local Ledger', code: 'LEDGER_UNREADABLE' };
         confirmedFacts = [];
@@ -535,7 +612,6 @@ export function buildDraftBrief({
     ledger?.close();
   }
 
-  // Step 2: Live read-only scan (zero writes to SQLite)
   const live = runScan
     ? collectReadOnlySources({
         cfg,
@@ -548,25 +624,81 @@ export function buildDraftBrief({
       })
     : { observations: [], gaps: [] };
 
-  // Merge live observations + stored pending, deduplicating by sourceId::objectKey and honoring tombstones/ignores
+  const ledgerMaps = {
+    byId: new Map(),
+    byName: new Map(),
+    byCanonical: new Map(),
+  };
+  for (const p of ledgerProjects) {
+    ledgerMaps.byId.set(p.id, p);
+    if (p.canonical_key) ledgerMaps.byCanonical.set(p.canonical_key, p);
+    if (p.name) ledgerMaps.byName.set(p.name.toLowerCase(), p);
+  }
+
+  const allowlistKeys = enforceRepoAllowlist
+    ? new Set((cfg.company?.repoAllowlist || []).map((r) => canonicalPathKey(r)).filter(Boolean))
+    : new Set();
+  const applyAllowlist = enforceRepoAllowlist && allowlistKeys.size > 0;
+
+  if (applyAllowlist) {
+    confirmedFacts = confirmedFacts.filter((f) => {
+      const matched =
+        (f.project_id && ledgerMaps.byId.get(f.project_id)) ||
+        (f.project_canonical_key && ledgerMaps.byCanonical.get(f.project_canonical_key)) ||
+        null;
+      const key =
+        f.project_canonical_key || matched?.canonical_key || (f.project_root ? canonicalPathKey(f.project_root) : '');
+      if (!key) return true; // manual non-repo note
+      return allowlistKeys.has(key);
+    });
+  }
+
+  const isObservationAllowlisted = (obs) => {
+    if (!applyAllowlist) return true;
+    const rawRoot = obs.projectRoot || obs.project_root || null;
+    if (rawRoot) {
+      const key = canonicalPathKey(rawRoot);
+      return Boolean(key && allowlistKeys.has(key));
+    }
+    const matched =
+      (obs.project_id && ledgerMaps.byId.get(obs.project_id)) ||
+      (obs.projectName && ledgerMaps.byName.get(String(obs.projectName).toLowerCase())) ||
+      null;
+    if (matched?.canonical_key && allowlistKeys.has(matched.canonical_key)) {
+      return true;
+    }
+    return false;
+  };
+
   const mergedObsMap = new Map();
   let matchedLiveScopedProject = false;
+  let excludedNonSelfCount = 0;
+
   for (const obs of [...live.observations, ...storedPendingObs]) {
     const k = `${obs.sourceId}::${obs.objectKey}`;
     if (suppressedKeys.has(k)) continue;
     if (!matchesProjectScope(obs, scopedProject)) continue;
     if (scopedFromLiveOnly) matchedLiveScopedProject = true;
+
+    if (excludeNonSelf && obs.actor !== 'self') {
+      excludedNonSelfCount++;
+      continue;
+    }
+    if (excludeGitDirty && obs.kind === 'git.dirty') continue;
+    if (!isObservationAllowlisted(obs)) continue;
+
     const prev = mergedObsMap.get(k);
     if (!prev || (obs.eventAt || 0) >= (prev.eventAt || 0)) {
       mergedObsMap.set(k, obs);
     }
   }
+
   if (scopedFromLiveOnly && !matchedLiveScopedProject) {
-    throw new Error(`Project not found: ${project}`);
+    throw new DaytraceError('PROJECT_NOT_FOUND', `Project not found: ${project}`, 2);
   }
+
   const allObs = [...mergedObsMap.values()].sort((a, b) => a.eventAt - b.eventAt);
 
-  // Step 3: Optional sleep-gap hint in rolling mode (separates overnight tail cleanly without discarding it)
   let activeObs = allObs;
   let previousSessionObs = [];
   if (windowInfo.mode === 'rolling') {
@@ -596,66 +728,11 @@ export function buildDraftBrief({
     }
   }
 
-  // Step 4: Resolve safe public project subjects (preferring approved project_context > publicAlias > sanitized project name)
-  const ledgerProjById = new Map();
-  const ledgerProjByName = new Map();
-  const ledgerProjByCanonical = new Map();
-  for (const p of ledgerProjects) {
-    ledgerProjById.set(p.id, p);
-    if (p.canonical_key) ledgerProjByCanonical.set(p.canonical_key, p);
-    if (p.name) ledgerProjByName.set(p.name.toLowerCase(), p);
-  }
-
-  const projectsOut = [];
-  const projKeyToRef = new Map();
-  let projSeq = 1;
-
-  const getProjectRef = (item) => {
-    const itemRoot = item.projectRoot || item.project_root || null;
-    const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
-
-    let matched = null;
-    if (item.project_id && ledgerProjById.has(item.project_id)) {
-      matched = ledgerProjById.get(item.project_id);
-    } else if (itemCanonical && ledgerProjByCanonical.has(itemCanonical)) {
-      matched = ledgerProjByCanonical.get(itemCanonical);
-    } else if (!itemCanonical && item.projectName && ledgerProjByName.has(String(item.projectName).toLowerCase())) {
-      matched = ledgerProjByName.get(String(item.projectName).toLowerCase());
-    }
-
-    const rawSubject =
-      item.project_context_phrase ||
-      matched?.active_context_phrase ||
-      item.project_alias ||
-      item.projectAlias ||
-      matched?.public_alias ||
-      (!isBotOrGenericProject(item.project_name || item.projectName)
-        ? item.project_name || item.projectName
-        : null);
-
-    if (!rawSubject) return null;
-    const safeSubject = cleanSafe(rawSubject, cfg.privacy, 100);
-    if (!safeSubject) return null;
-
-    const key = matched?.id || (itemCanonical ? `root:${itemCanonical}` : `name:${safeSubject.toLowerCase()}`);
-    if (!projKeyToRef.has(key)) {
-      const ref = `p${projSeq++}`;
-      projKeyToRef.set(key, ref);
-      projectsOut.push({
-        id: ref,
-        subject: safeSubject,
-        approvedContext: Boolean(item.project_context_phrase || matched?.active_context_phrase),
-      });
-    }
-    return projKeyToRef.get(key);
-  };
-
-  // Safe public projectScope label (never leaks internal codename slug when alias/context is defined)
   let safeProjectScope = null;
   if (scopedProject) {
     const ledgerMatch =
-      (scopedProject.id && ledgerProjById.get(scopedProject.id)) ||
-      (scopedProject.canonical_key && ledgerProjByCanonical.get(scopedProject.canonical_key)) ||
+      (scopedProject.id && ledgerMaps.byId.get(scopedProject.id)) ||
+      (scopedProject.canonical_key && ledgerMaps.byCanonical.get(scopedProject.canonical_key)) ||
       null;
     const rawScopeSubject =
       ledgerMatch?.active_context_phrase ||
@@ -664,6 +741,84 @@ export function buildDraftBrief({
       cleanSafe(scopedProject.name || scopedProject.slug || '', cfg.privacy, 100);
     safeProjectScope = cleanSafe(rawScopeSubject, cfg.privacy, 100) || null;
   }
+
+  return {
+    cfg,
+    budget,
+    safeAudience,
+    safeReader,
+    windowInfo,
+    confirmedFacts,
+    activeObs,
+    previousSessionObs,
+    excludedNonSelfCount,
+    gaps: [...live.gaps, ...(ledgerGap ? [ledgerGap] : [])],
+    safeProjectScope,
+    ledgerMaps,
+  };
+}
+
+/**
+ * Zero-confirmation, read-only, privacy-enforced drafting brief for LLMs/Agents.
+ * Never persists unreviewed observations to SQLite, never exposes private facts/books/paths,
+ * and enforces a strict byte budget without ever truncating qualifiers or dropping rollbacks.
+ */
+export function buildDraftBrief({
+  bookId = 'work',
+  dataRoot = getDataRoot(),
+  period = 'day',
+  anchorDay = null,
+  startDay = null,
+  endDay = null,
+  audience = 'wechat',
+  reader = 'general',
+  project = null,
+  sources = null,
+  eventsFile = null,
+  repos = [],
+  runScan = true,
+  maxBytes = DEFAULT_MAX_BYTES,
+  nowMs = Date.now(),
+} = {}) {
+  const snap = collectBriefSnapshot({
+    bookId,
+    dataRoot,
+    period,
+    anchorDay,
+    startDay,
+    endDay,
+    audience,
+    reader,
+    project,
+    sources,
+    eventsFile,
+    repos,
+    runScan,
+    maxBytes,
+    nowMs,
+    allowInSafeMode: false,
+    failClosedOnLedgerError: false,
+    excludeNonSelf: false,
+    excludeGitDirty: false,
+    enforceRepoAllowlist: false,
+  });
+
+  const { cfg, budget, safeAudience, safeReader, windowInfo, confirmedFacts, activeObs, previousSessionObs, gaps, safeProjectScope, ledgerMaps } = snap;
+
+  const projectsOut = [];
+  const projKeyToRef = new Map();
+  let projSeq = 1;
+
+  const getProjectRef = (item) => {
+    const { subject, projectKey, approvedContext } = resolvePublicSubject(item, ledgerMaps, cfg.privacy);
+    if (!subject || !projectKey) return null;
+    if (!projKeyToRef.has(projectKey)) {
+      const ref = `p${projSeq++}`;
+      projKeyToRef.set(projectKey, ref);
+      projectsOut.push({ id: ref, subject, approvedContext });
+    }
+    return projKeyToRef.get(projectKey);
+  };
 
   // Prioritize confirmed facts: rollbacks first, then newest effective day, then newest recorded_at
   const prioritizedFacts = [...confirmedFacts].sort((a, b) => {
@@ -686,7 +841,6 @@ export function buildDraftBrief({
     return (b.eventAt || 0) - (a.eventAt || 0);
   });
 
-  // Pack confirmed facts first, then live evidence under strict byte budget (never truncating qualifiers mid-sentence)
   const basePack = {
     v: 3,
     kind: 'draft_brief',
@@ -701,10 +855,9 @@ export function buildDraftBrief({
     previousSessionCount: previousSessionObs.length,
     truncatedFactCount: 0,
     truncatedEvidenceCount: 0,
-    gaps: [...live.gaps, ...(ledgerGap ? [ledgerGap] : [])],
+    gaps: [...gaps],
   };
 
-  // Ensure fixed envelope (including gaps) fits inside budget before packing entries
   if (Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
     let droppedGaps = 0;
     while (basePack.gaps.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
@@ -720,11 +873,14 @@ export function buildDraftBrief({
     }
     const fixedBytes = Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1;
     if (fixedBytes > budget) {
-      throw new Error(`Brief envelope (${fixedBytes} bytes) exceeds --max-bytes (${budget}). Increase --max-bytes.`);
+      throw new DaytraceError(
+        'BUDGET_TOO_SMALL',
+        `Brief envelope (${fixedBytes} bytes) exceeds --max-bytes (${budget}). Increase --max-bytes.`,
+        2
+      );
     }
   }
 
-  // Never emit an older positive fact if a newer or rolled_back fact for the same work_item_id was dropped
   const droppedWorkItemIds = new Set();
   const keptFactWorkItemIds = [];
 
@@ -790,11 +946,9 @@ export function buildDraftBrief({
     };
 
     basePack.evidence.push(entry);
-    // Reserve 1 byte for CLI trailing newline so compact stdout strictly fits within budget
     const serializedBytes = Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1;
     if (serializedBytes > budget) {
       basePack.evidence.pop();
-      // Roll back any newly added project reference so orphaned projects never bloat output
       if (projectsOut.length > prevProjectsLen) {
         projectsOut.length = prevProjectsLen;
         projSeq = prevProjSeq;
@@ -819,7 +973,6 @@ export function buildDraftBrief({
     basePack.projects = basePack.projects.filter((p) => usedRefs.has(p.id));
   };
 
-  // Re-verify final byte length in case truncated counts gained a digit (e.g. 9 -> 10)
   while (basePack.evidence.length > 0 && Buffer.byteLength(JSON.stringify(basePack), 'utf8') + 1 > budget) {
     basePack.evidence.pop();
     basePack.truncatedEvidenceCount++;
@@ -829,7 +982,6 @@ export function buildDraftBrief({
     basePack.confirmedFacts.pop();
     const poppedWorkId = keptFactWorkItemIds.pop();
     basePack.truncatedFactCount++;
-    // If popping a fact drops a work item's rollback/newer record, also drop older facts of that same work item
     if (poppedWorkId) {
       for (let idx = basePack.confirmedFacts.length - 1; idx >= 0; idx--) {
         if (keptFactWorkItemIds[idx] === poppedWorkId) {

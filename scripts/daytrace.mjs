@@ -194,11 +194,11 @@ function showHelp() {
       零确认、只读、前置脱敏起草包（加 --profile company 输出带摘要与槽位契约的公司核稿包；禁止用于 personal 账本）
   compose --profile company --input -|<file.json> [--template <id>] [--period day|week|month] [--day YYYY-MM-DD]
           [--audience wechat|feishu] [--reader general|handoff] [--project <项目>] [--sources ...] [--events-file ...] [--repo ...]
-      核对模型提交的短句提案并按绑定模板排稿（拦截黑话、虚报验收、编造指标与遗漏回滚）
+      核对模型提交的短句提案并按绑定模板排稿（硬校验引用、槽位边界、隐私脱敏、提交前缀与回滚/限定保留）
   archive list|preview|write [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
       管理个人周/月 Markdown 归档（严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
   template list|check <file>|import <file>|default <id|reset> [--book work] [--json]
-      校验、导入或切换公司汇报模板（仅允许三段语义槽与字数限制，拒绝脚本与伪造状态标题）
+      校验、导入或切换公司汇报模板（仅允许三段语义槽与字数限制，拒绝脚本、URL 与路径注入）
   company coverage|allow-repo <path>|revoke-repo <path> [--book work] [--period day|week|month] [--json]
       预览公司出稿覆盖情况或管理可选工作仓库白名单（默认黑名单模式）
   mode [status|safe|normal] [--json]
@@ -300,6 +300,7 @@ function main() {
       } else {
         rawJson = fs.readFileSync(inputSpec, 'utf8');
       }
+      rawJson = rawJson.replace(/^\uFEFF/, '');
       let proposal;
       try {
         proposal = JSON.parse(rawJson);

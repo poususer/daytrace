@@ -1,43 +1,29 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectReadOnlySources } from './brief.mjs';
-import { Ledger, readBookConfig, readSettings, writeBookConfig } from './ledger.mjs';
+import {
+  cleanSafe,
+  collectBriefSnapshot,
+  DaytraceError,
+  resolvePublicSubject,
+  stripUtf8Bom,
+} from './brief.mjs';
+import { readBookConfig, readSettings, writeBookConfig } from './ledger.mjs';
 import {
   canonicalPathKey,
   ensurePrivateDir,
   getDataRoot,
-  getLedgerPath,
   getTemplatesDir,
   normalizeFsPath,
 } from './paths.mjs';
 import { sanitizeText, sanitizeTitle } from './privacy.mjs';
-import { normalizeAudience, normalizeReader } from './reporter.mjs';
-import {
-  addDays,
-  dayRangeMs,
-  detectSleepGapBoundary,
-  formatLocalDay,
-  monthRangeDays,
-  rangeDaysMs,
-  weekRangeDays,
-} from './time.mjs';
+import { formatLocalDay } from './time.mjs';
 
-const MAX_CHECKPOINT_AGE_MS = 48 * 3600 * 1000;
-const SLEEP_LOOKBACK_MS = 36 * 3600 * 1000;
+export { DaytraceError };
+
 const DEFAULT_MAX_BYTES = 12288;
 const MAX_PROPOSAL_AGE_MS = 10 * 60 * 1000;
 const RULE_VERSION = 'company/1';
-
-export class DaytraceError extends Error {
-  constructor(code, message, exitCode = 2, details = null) {
-    super(message);
-    this.name = 'DaytraceError';
-    this.code = code;
-    this.exitCode = exitCode;
-    this.details = details;
-  }
-}
 
 export const DEFAULT_TEMPLATE = Object.freeze({
   v: 1,
@@ -70,17 +56,17 @@ const GIT_REVERT_COMMIT_RE = /^revert(?:\([^)]*\))?[:\s]/i;
 const ORCA_ONLINE_ACCEPT_HINT_RE = /(?:线上|生产|公网|真机).*(?:验收通过|已验收|验证通过|冒烟.*(?:PASS|通过))/i;
 const ORCA_FAIL_HINT_RE = /(?:未通过|没通过|失败|待修复|\b(?:fail|failed|not\s+pass)\b)/i;
 
+const EVIDENCE_KIND_PRIO = {
+  'orca.item': 1,
+  meeting: 2,
+  'git.commit': 3,
+  'external.event': 3,
+  'orca.session': 4,
+  'agent.session': 5,
+};
+
 function normalizeForCheck(str) {
   return String(str || '').normalize('NFKC');
-}
-
-function cleanSafe(text, privacy, maxLength = 240) {
-  return sanitizeText(text || '', {
-    maxLength,
-    redactPatterns: privacy?.redactPatterns || [],
-    redactPrivateIps: privacy?.redactPrivateIps !== false,
-    stripPaths: true,
-  }).text;
 }
 
 function stripInternalMetaPhrases(text) {
@@ -101,11 +87,6 @@ function stripInternalMetaPhrases(text) {
 
 function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str), 'utf8').digest('hex');
-}
-
-function isBotOrGenericProject(name) {
-  const n = String(name || '').trim().toLowerCase();
-  return !n || n === 'general' || n === '通用' || n === 'orca' || n.startsWith('orca:');
 }
 
 function checkSafeModeGuard(dataRoot, allowInSafeMode = false) {
@@ -215,7 +196,7 @@ export function listTemplates(dataRoot = getDataRoot()) {
       if (!file.endsWith('.json')) continue;
       const fullPath = path.join(dir, file);
       try {
-        const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        const raw = JSON.parse(stripUtf8Bom(fs.readFileSync(fullPath, 'utf8')));
         const { template, digest } = validateTemplate(raw);
         if (template.id !== DEFAULT_TEMPLATE.id) {
           items.push({ ...template, builtin: false, digest });
@@ -245,7 +226,7 @@ export function loadTemplate(templateId, dataRoot = getDataRoot()) {
   }
   let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    raw = JSON.parse(stripUtf8Bom(fs.readFileSync(filePath, 'utf8')));
   } catch (err) {
     throw new DaytraceError('INVALID_TEMPLATE', `Template "${id}" is not valid JSON: ${err.message}`, 2);
   }
@@ -263,7 +244,7 @@ export function checkTemplateFile(filePath) {
   }
   let raw;
   try {
-    raw = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    raw = JSON.parse(stripUtf8Bom(fs.readFileSync(resolved, 'utf8')));
   } catch (err) {
     throw new DaytraceError('INVALID_TEMPLATE', `Invalid JSON in template file: ${err.message}`, 2);
   }
@@ -365,23 +346,130 @@ function classifyEvidenceCard(obs) {
   return { slot: 'progress', maxStatus: 'in_progress', mustKeep: false };
 }
 
-function matchesProjectScope(item, scopeProject) {
-  if (!scopeProject) return true;
-  if (item.project_id && scopeProject.id) {
-    return item.project_id === scopeProject.id;
+/**
+ * Pure structural rule: confirmed fact qualifiers (including --accept scope/version/env and local-only caveats)
+ * and non-accepted evidence caveats MUST always appear in the rendered manager report.
+ * Purely positive acceptance close notes on `accepted` evidence cards (e.g., Orca "CD Run ... PASS (sha-...)")
+ * remain visible in `brief` for LLM verification, but are NOT force-glued onto the final WeChat/Feishu bullet.
+ */
+function shouldForceAttachQualifier(card) {
+  return Boolean(card.qualifier) && (card.origin === 'fact' || card.slot !== 'accepted');
+}
+
+function compareEvidenceItems(a, b) {
+  const ka = EVIDENCE_KIND_PRIO[a.obs.kind] ?? 6;
+  const kb = EVIDENCE_KIND_PRIO[b.obs.kind] ?? 6;
+  if (ka !== kb) return ka - kb;
+  return (b.obs.eventAt || 0) - (a.obs.eventAt || 0);
+}
+
+/**
+ * Unify unrooted name-based keys (e.g., Orca PR items or manual notes with `name:gem-trade`)
+ * with a unique rooted project key sharing the exact same display name, while keeping
+ * multiple distinct same-name repositories strictly isolated.
+ */
+function canonicalizeCardProjectKeys(items) {
+  const rootsByLowerName = new Map();
+  for (const item of items) {
+    if (!item.project || !item.projectKey || !item.hasRoot) continue;
+    const lower = item.project.toLowerCase();
+    if (!rootsByLowerName.has(lower)) rootsByLowerName.set(lower, new Set());
+    rootsByLowerName.get(lower).add(item.projectKey);
   }
-  const itemRoot = item.projectRoot || item.project_root || null;
-  const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
-  if (itemCanonical && scopeProject.canonical_key) {
-    return itemCanonical === scopeProject.canonical_key;
+  for (const item of items) {
+    if (!item.project || !item.projectKey || item.hasRoot) continue;
+    const lower = item.project.toLowerCase();
+    const candidates = rootsByLowerName.get(lower);
+    if (candidates && candidates.size === 1) {
+      item.projectKey = [...candidates][0];
+    }
   }
-  const names = [item.projectName, item.projectAlias, item.project_name, item.project_alias, item.project_slug]
-    .filter(Boolean)
-    .map((x) => String(x).trim().toLowerCase());
-  const targets = [scopeProject.slug, scopeProject.name, scopeProject.public_alias]
-    .filter(Boolean)
-    .map((x) => String(x).trim().toLowerCase());
-  return names.some((n) => targets.includes(n));
+}
+
+function roundRobinBuckets(items) {
+  const buckets = new Map();
+  for (const wrapped of items) {
+    const bucketKey = wrapped.subj.projectKey || '__unlinked__';
+    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+    buckets.get(bucketKey).push(wrapped);
+  }
+  const orderedBuckets = [];
+  for (const [key, list] of buckets.entries()) {
+    list.sort(compareEvidenceItems);
+    orderedBuckets.push({ key, unlinked: key === '__unlinked__', list });
+  }
+  orderedBuckets.sort((a, b) => {
+    if (a.unlinked !== b.unlinked) return a.unlinked ? 1 : -1;
+    return compareEvidenceItems(a.list[0], b.list[0]);
+  });
+  const interleaved = [];
+  let round = 0;
+  let added = true;
+  while (added) {
+    added = false;
+    for (const bucket of orderedBuckets) {
+      if (round < bucket.list.length) {
+        interleaved.push(bucket.list[round]);
+        added = true;
+      }
+    }
+    round++;
+  }
+  return interleaved;
+}
+
+/**
+ * Order evidence by signal tier:
+ * 1) mustKeep / accepted items first
+ * 2) concrete progress deliverables (orca.item, meeting, git.commit, external.event) round-robin by project
+ * 3) lower-signal chat sessions (orca.session, agent.session) round-robin by project last
+ */
+function orderEvidenceCardsFairly(activeObs, ledgerMaps, privacy) {
+  const priorityItems = [];
+  const concreteProgress = [];
+  const sessionProgress = [];
+
+  // Pre-resolve subjects so unrooted items unify with their unique rooted repo before bucketing
+  const resolved = activeObs.map((obs) => {
+    const cls = classifyEvidenceCard(obs);
+    const subj = resolvePublicSubject(obs, ledgerMaps, privacy);
+    return { obs, cls, subj, project: subj.subject, projectKey: subj.projectKey, hasRoot: subj.hasRoot };
+  });
+  canonicalizeCardProjectKeys(resolved);
+  for (const item of resolved) {
+    item.subj = { ...item.subj, projectKey: item.projectKey };
+    if (item.cls.mustKeep || item.cls.slot === 'accepted') {
+      priorityItems.push(item);
+    } else if ((EVIDENCE_KIND_PRIO[item.obs.kind] ?? 3) <= 3) {
+      concreteProgress.push(item);
+    } else {
+      sessionProgress.push(item);
+    }
+  }
+
+  priorityItems.sort((a, b) => {
+    const pa = a.cls.mustKeep ? 0 : 1;
+    const pb = b.cls.mustKeep ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return compareEvidenceItems(a, b);
+  });
+
+  return [...priorityItems, ...roundRobinBuckets(concreteProgress), ...roundRobinBuckets(sessionProgress)];
+}
+
+function toPublicCard(ref, item) {
+  const card = { ref };
+  if (item.project) card.project = item.project;
+  card.day = item.day;
+  card.origin = item.origin;
+  card.sourceType = item.sourceType;
+  card.slot = item.slot;
+  card.maxStatus = item.maxStatus;
+  if (item.mustKeep) card.mustKeep = true;
+  card.summary = item.summary;
+  if (item.qualifier) card.qualifier = item.qualifier;
+  if (item.nextStep) card.nextStep = item.nextStep;
+  return card;
 }
 
 export function buildCompanyBrief({
@@ -403,367 +491,47 @@ export function buildCompanyBrief({
   nowMs = Date.now(),
   allowInSafeMode = false,
 } = {}) {
-  checkSafeModeGuard(dataRoot, allowInSafeMode);
+  const snap = collectBriefSnapshot({
+    bookId,
+    dataRoot,
+    period,
+    anchorDay,
+    startDay,
+    endDay,
+    audience,
+    reader,
+    project,
+    sources,
+    eventsFile,
+    repos,
+    runScan,
+    maxBytes,
+    nowMs,
+    allowInSafeMode,
+    failClosedOnLedgerError: true,
+    excludeNonSelf: true,
+    excludeGitDirty: true,
+    enforceRepoAllowlist: true,
+  });
 
-  const safeAudience = normalizeAudience(audience);
-  const safeReader = normalizeReader(reader);
-  if (safeAudience === 'personal') {
-    throw new DaytraceError(
-      'PRIVACY_DENIED',
-      'Company profile refuses "personal" audience. Use personal archive or offline export instead.',
-      3
-    );
-  }
-
-  const cfg = readBookConfig(bookId, dataRoot);
-  if (cfg.allowExternalExport === false || cfg.bookId === 'personal') {
-    throw new DaytraceError(
-      'PRIVACY_DENIED',
-      `Book "${cfg.bookId}" is blocked from company external export (book-level privacy guard).`,
-      3
-    );
-  }
-
-  if ((startDay && !endDay) || (!startDay && endDay)) {
-    throw new DaytraceError('INVALID_RANGE', 'Both --from and --to must be provided together.', 2);
-  }
-  if (startDay && endDay && String(startDay) > String(endDay)) {
-    throw new DaytraceError('INVALID_RANGE', `Invalid date range: --from (${startDay}) > --to (${endDay}).`, 2);
-  }
-
-  const parsedBudget = maxBytes === undefined || maxBytes === null ? DEFAULT_MAX_BYTES : Number(maxBytes);
-  if (!Number.isFinite(parsedBudget) || parsedBudget < 512) {
-    throw new DaytraceError('INVALID_BUDGET', `Invalid --max-bytes "${maxBytes}". Must be >= 512.`, 2);
-  }
-  const budget = Math.floor(parsedBudget);
+  const {
+    cfg,
+    budget,
+    safeAudience,
+    safeReader,
+    windowInfo,
+    confirmedFacts,
+    activeObs,
+    previousSessionObs,
+    excludedNonSelfCount,
+    gaps,
+    safeProjectScope,
+    ledgerMaps,
+  } = snap;
 
   const resolvedTemplateId = templateId || cfg.company?.defaultTemplate || DEFAULT_TEMPLATE.id;
   const { template, digest: templateDigest } = loadTemplate(resolvedTemplateId, dataRoot);
-
-  const todayDay = formatLocalDay(nowMs);
-  const effStartDay = startDay ? String(startDay) : null;
-  const effEndDay = endDay ? String(endDay) : null;
-  const hasExplicitRange = Boolean(effStartDay && effEndDay);
-  const hasExplicitDay = Boolean(anchorDay);
-  const resolvedAnchor = anchorDay || todayDay;
-  const ledgerPath = getLedgerPath(cfg.bookId, dataRoot);
-  const ledgerExists = fs.existsSync(ledgerPath);
-
-  let latestCheckpoint = null;
-  let scopedProject = null;
-  let scopedFromLiveOnly = false;
-  let suppressedKeys = new Set();
-  let ledgerProjects = [];
-  let confirmedFacts = [];
-  let storedPendingObs = [];
-  let windowInfo;
-  let scanStartMs;
-  let scanEndMs;
-  let factStartDay;
-  let factEndDay;
-
-  let ledger = null;
-  if (ledgerExists) {
-    try {
-      ledger = new Ledger(cfg.bookId, dataRoot, { readOnly: true });
-    } catch (err) {
-      throw new DaytraceError(
-        'LEDGER_UNREADABLE',
-        `Existing ledger for "${cfg.bookId}" cannot be read; refusing company brief to protect suppression/retraction guarantees: ${err.message}`,
-        6
-      );
-    }
-  }
-
-  try {
-    if (ledger) {
-      try {
-        suppressedKeys = ledger.getSuppressedKeys({ includeConfirmed: true });
-        ledgerProjects = ledger.listProjects(resolvedAnchor);
-        if (project) {
-          try {
-            scopedProject = ledger.resolveProject(project);
-          } catch (err) {
-            if (/Ambiguous project/i.test(err.message)) {
-              throw new DaytraceError('AMBIGUOUS_PROJECT', err.message, 2);
-            }
-            scopedProject = {
-              id: null,
-              slug: String(project).trim().toLowerCase(),
-              name: String(project).trim(),
-              public_alias: null,
-              canonical_key: null,
-            };
-            scopedFromLiveOnly = true;
-          }
-        }
-        if (period === 'day' && !hasExplicitDay && !hasExplicitRange) {
-          const chk = ledger.getLatestCheckpoint('daily', nowMs);
-          if (chk && nowMs - chk.cutoff_ms <= MAX_CHECKPOINT_AGE_MS) {
-            latestCheckpoint = chk;
-          }
-        }
-      } catch (err) {
-        if (err instanceof DaytraceError) throw err;
-        throw new DaytraceError(
-          'LEDGER_UNREADABLE',
-          `Failed reading suppression/fact state from "${cfg.bookId}" ledger: ${err.message}`,
-          6
-        );
-      }
-    } else if (project) {
-      scopedProject = {
-        id: null,
-        slug: String(project).trim().toLowerCase(),
-        name: String(project).trim(),
-        public_alias: null,
-        canonical_key: null,
-      };
-      scopedFromLiveOnly = true;
-    }
-
-    if (period === 'week') {
-      const r = hasExplicitRange
-        ? { startDay: effStartDay, endDay: effEndDay }
-        : weekRangeDays(resolvedAnchor, cfg.weekStart ?? 1);
-      const ms = rangeDaysMs(r.startDay, r.endDay);
-      scanStartMs = ms.startMs;
-      scanEndMs = ms.endMs;
-      factStartDay = r.startDay;
-      factEndDay = r.endDay;
-      windowInfo = { mode: 'week', startDay: r.startDay, endDay: r.endDay };
-    } else if (period === 'month') {
-      const r = hasExplicitRange ? { startDay: effStartDay, endDay: effEndDay } : monthRangeDays(resolvedAnchor);
-      const ms = rangeDaysMs(r.startDay, r.endDay);
-      scanStartMs = ms.startMs;
-      scanEndMs = ms.endMs;
-      factStartDay = r.startDay;
-      factEndDay = r.endDay;
-      windowInfo = { mode: 'month', startDay: r.startDay, endDay: r.endDay };
-    } else if (hasExplicitRange) {
-      const ms = rangeDaysMs(effStartDay, effEndDay);
-      scanStartMs = ms.startMs;
-      scanEndMs = ms.endMs;
-      factStartDay = effStartDay;
-      factEndDay = effEndDay;
-      windowInfo = { mode: 'custom_range', startDay: effStartDay, endDay: effEndDay };
-    } else if (hasExplicitDay) {
-      const ms = dayRangeMs(anchorDay);
-      scanStartMs = ms.startMs;
-      scanEndMs = ms.endMs;
-      factStartDay = anchorDay;
-      factEndDay = anchorDay;
-      windowInfo = { mode: 'explicit_day', startDay: anchorDay, endDay: anchorDay };
-    } else if (latestCheckpoint) {
-      scanStartMs = latestCheckpoint.cutoff_ms;
-      scanEndMs = nowMs + 1;
-      factStartDay = addDays(formatLocalDay(latestCheckpoint.cutoff_ms), -1);
-      factEndDay = todayDay;
-      windowInfo = {
-        mode: 'since_checkpoint',
-        checkpointId: latestCheckpoint.id,
-        startIso: new Date(latestCheckpoint.cutoff_ms).toISOString(),
-        endIso: new Date(nowMs).toISOString(),
-      };
-    } else {
-      scanStartMs = nowMs - SLEEP_LOOKBACK_MS;
-      scanEndMs = nowMs + 1;
-      factStartDay = addDays(todayDay, -1);
-      factEndDay = todayDay;
-      windowInfo = { mode: 'rolling', startDay: todayDay, endDay: todayDay };
-    }
-
-    if (ledger && !scopedFromLiveOnly) {
-      let rawFacts = ledger.queryFactsByRange(factStartDay, factEndDay, {
-        onlyReportable: true,
-        includeRetracted: false,
-        projectId: scopedProject?.id || null,
-      });
-      if (latestCheckpoint) {
-        rawFacts = rawFacts.filter((f) => f.recorded_at >= latestCheckpoint.cutoff_ms);
-      }
-      confirmedFacts = rawFacts;
-
-      storedPendingObs = ledger
-        .listObservationsByTimeRange(scanStartMs, scanEndMs, { status: 'pending' })
-        .map((o) => ({
-          sourceId: o.source_id,
-          adapter: o.adapter,
-          objectKey: o.object_key,
-          kind: o.kind,
-          eventAt: o.event_at,
-          eventDay: o.event_day,
-          actor: o.actor || 'unknown',
-          project_id: o.project_id,
-          project_canonical_key: o.project_canonical_key || null,
-          projectRoot: o.project_root || null,
-          projectName: o.project_name || 'general',
-          projectAlias: o.project_alias || null,
-          label: o.label,
-          detail: o.detail,
-        }));
-    }
-  } finally {
-    ledger?.close();
-  }
-
-  const live = runScan
-    ? collectReadOnlySources({
-        cfg,
-        startMs: scanStartMs,
-        endMs: scanEndMs,
-        nowMs,
-        sourceFilter: sources,
-        eventsFile,
-        extraRepos: repos,
-      })
-    : { observations: [], gaps: [] };
-
-  const ledgerProjById = new Map();
-  const ledgerProjByName = new Map();
-  const ledgerProjByCanonical = new Map();
-  for (const p of ledgerProjects) {
-    ledgerProjById.set(p.id, p);
-    if (p.canonical_key) ledgerProjByCanonical.set(p.canonical_key, p);
-    if (p.name) ledgerProjByName.set(p.name.toLowerCase(), p);
-  }
-
-  // Optional allowlist filter applied strictly from persisted config (runtime --repo cannot widen an explicit allowlist)
-  const allowlistKeys = new Set(
-    (cfg.company?.repoAllowlist || []).map((r) => canonicalPathKey(r)).filter(Boolean)
-  );
-  const enforceAllowlist = allowlistKeys.size > 0;
-
-  if (enforceAllowlist) {
-    confirmedFacts = confirmedFacts.filter((f) => {
-      const matched =
-        (f.project_id && ledgerProjById.get(f.project_id)) ||
-        (f.project_canonical_key && ledgerProjByCanonical.get(f.project_canonical_key)) ||
-        null;
-      const key = f.project_canonical_key || matched?.canonical_key || (f.project_root ? canonicalPathKey(f.project_root) : '');
-      if (!key) return true; // manual non-repo note
-      return allowlistKeys.has(key);
-    });
-  }
-
-  const isObservationAllowlisted = (obs) => {
-    if (!enforceAllowlist) return true;
-    const rawRoot = obs.projectRoot || obs.project_root || null;
-    if (rawRoot) {
-      const key = canonicalPathKey(rawRoot);
-      return Boolean(key && allowlistKeys.has(key));
-    }
-    const matched =
-      (obs.project_id && ledgerProjById.get(obs.project_id)) ||
-      (obs.projectName && ledgerProjByName.get(String(obs.projectName).toLowerCase())) ||
-      null;
-    if (matched?.canonical_key && allowlistKeys.has(matched.canonical_key)) {
-      return true;
-    }
-    // Root-less non-git observation cannot prove membership in an explicit repo allowlist
-    return false;
-  };
-
-  const mergedObsMap = new Map();
-  let matchedLiveScopedProject = false;
-  let excludedNonSelfCount = 0;
-
-  for (const obs of [...live.observations, ...storedPendingObs]) {
-    const k = `${obs.sourceId}::${obs.objectKey}`;
-    if (suppressedKeys.has(k)) continue;
-    if (!matchesProjectScope(obs, scopedProject)) continue;
-    if (scopedFromLiveOnly) matchedLiveScopedProject = true;
-
-    if (obs.actor !== 'self') {
-      excludedNonSelfCount++;
-      continue;
-    }
-    if (obs.kind === 'git.dirty') continue;
-    if (!isObservationAllowlisted(obs)) continue;
-
-    const prev = mergedObsMap.get(k);
-    if (!prev || (obs.eventAt || 0) >= (prev.eventAt || 0)) {
-      mergedObsMap.set(k, obs);
-    }
-  }
-
-  if (scopedFromLiveOnly && !matchedLiveScopedProject) {
-    throw new DaytraceError('PROJECT_NOT_FOUND', `Project not found: ${project}`, 2);
-  }
-
-  const allObs = [...mergedObsMap.values()].sort((a, b) => a.eventAt - b.eventAt);
-
-  let activeObs = allObs;
-  let previousSessionObs = [];
-  if (windowInfo.mode === 'rolling') {
-    const todayMs = dayRangeMs(todayDay);
-    const activityTs = allObs.map((o) => o.eventAt);
-    const gap = detectSleepGapBoundary(activityTs, nowMs);
-    if (gap) {
-      activeObs = allObs.filter((o) => o.eventAt >= gap.gapEndMs);
-      const earlierGap = detectSleepGapBoundary(
-        activityTs.filter((t) => t <= gap.gapStartMs),
-        gap.gapStartMs
-      );
-      const prevStart = earlierGap ? earlierGap.gapEndMs : scanStartMs;
-      previousSessionObs = allObs.filter((o) => o.eventAt >= prevStart && o.eventAt < gap.gapEndMs);
-      const sessionStartDay = formatLocalDay(Math.min(gap.gapEndMs, todayMs.startMs));
-      confirmedFacts = confirmedFacts.filter((f) => f.effective_day >= sessionStartDay);
-      windowInfo = {
-        mode: 'sleep_gap',
-        startIso: new Date(gap.gapEndMs).toISOString(),
-        endIso: new Date(nowMs).toISOString(),
-        gapHours: gap.gapHours,
-      };
-    } else {
-      activeObs = allObs.filter((o) => o.eventAt >= todayMs.startMs && o.eventAt < todayMs.endMs);
-      confirmedFacts = confirmedFacts.filter((f) => f.effective_day === todayDay);
-      windowInfo = { mode: 'calendar_day', startDay: todayDay, endDay: todayDay };
-    }
-  }
-
-  const resolvePublicSubject = (item) => {
-    const itemRoot = item.projectRoot || item.project_root || null;
-    const itemCanonical = item.project_canonical_key || (itemRoot ? canonicalPathKey(itemRoot) : '');
-    let matched = null;
-    if (item.project_id && ledgerProjById.has(item.project_id)) {
-      matched = ledgerProjById.get(item.project_id);
-    } else if (itemCanonical && ledgerProjByCanonical.has(itemCanonical)) {
-      matched = ledgerProjByCanonical.get(itemCanonical);
-    } else if (!itemCanonical && item.projectName && ledgerProjByName.has(String(item.projectName).toLowerCase())) {
-      matched = ledgerProjByName.get(String(item.projectName).toLowerCase());
-    }
-
-    const rawSubject =
-      item.project_context_phrase ||
-      matched?.active_context_phrase ||
-      item.project_alias ||
-      item.projectAlias ||
-      matched?.public_alias ||
-      (!isBotOrGenericProject(item.project_name || item.projectName)
-        ? item.project_name || item.projectName
-        : null);
-
-    if (!rawSubject) return { subject: null, projectKey: null };
-    const safeSubject = cleanSafe(rawSubject, cfg.privacy, 100);
-    if (!safeSubject) return { subject: null, projectKey: null };
-    const projectKey = matched?.id || (itemCanonical ? `root:${itemCanonical}` : `name:${safeSubject.toLowerCase()}`);
-    return { subject: safeSubject, projectKey };
-  };
-
-  let safeProjectScope = null;
-  if (scopedProject) {
-    const ledgerMatch =
-      (scopedProject.id && ledgerProjById.get(scopedProject.id)) ||
-      (scopedProject.canonical_key && ledgerProjByCanonical.get(scopedProject.canonical_key)) ||
-      null;
-    const rawScopeSubject =
-      ledgerMatch?.active_context_phrase ||
-      scopedProject.public_alias ||
-      ledgerMatch?.public_alias ||
-      cleanSafe(scopedProject.name || scopedProject.slug || '', cfg.privacy, 100);
-    safeProjectScope = cleanSafe(rawScopeSubject, cfg.privacy, 100) || null;
-  }
+  const effectiveMaxItems = Math.min(template.maxItems, period === 'day' ? 5 : template.maxItems);
 
   const rawCards = [];
 
@@ -779,7 +547,7 @@ export function buildCompanyBrief({
 
   for (const f of sortedFacts) {
     const cls = classifyFactCard(f);
-    const { subject, projectKey } = resolvePublicSubject(f);
+    const { subject, projectKey, hasRoot } = resolvePublicSubject(f, ledgerMaps, cfg.privacy);
     const summary = cleanSafe(
       stripInternalMetaPhrases(sanitizeTitle(f.summary, { maxLength: 320, redactPatterns: cfg.privacy?.redactPatterns })),
       cfg.privacy,
@@ -792,6 +560,7 @@ export function buildCompanyBrief({
       origin: 'fact',
       workKey: f.work_item_id || null,
       projectKey,
+      hasRoot,
       project: subject,
       day: f.effective_day,
       sourceType: f.source_type || 'manual',
@@ -805,21 +574,8 @@ export function buildCompanyBrief({
     });
   }
 
-  const sortedObs = [...activeObs].sort((a, b) => {
-    const ca = classifyEvidenceCard(a);
-    const cb = classifyEvidenceCard(b);
-    const prio = (c) => (c.mustKeep ? 0 : c.slot === 'accepted' ? 1 : 2);
-    if (prio(ca) !== prio(cb)) return prio(ca) - prio(cb);
-    const kindPrio = { 'orca.item': 1, meeting: 2, 'git.commit': 3, 'orca.session': 4, 'agent.session': 5 };
-    const ka = kindPrio[a.kind] ?? 6;
-    const kb = kindPrio[b.kind] ?? 6;
-    if (ka !== kb) return ka - kb;
-    return (b.eventAt || 0) - (a.eventAt || 0);
-  });
-
-  for (const obs of sortedObs) {
-    const cls = classifyEvidenceCard(obs);
-    const { subject, projectKey } = resolvePublicSubject(obs);
+  const orderedEvidence = orderEvidenceCardsFairly(activeObs, ledgerMaps, cfg.privacy);
+  for (const { obs, cls, subj } of orderedEvidence) {
     const label = cleanSafe(
       stripInternalMetaPhrases(sanitizeTitle(obs.label, { maxLength: 200, redactPatterns: cfg.privacy?.redactPatterns })),
       cfg.privacy,
@@ -836,8 +592,9 @@ export function buildCompanyBrief({
     rawCards.push({
       origin: 'evidence',
       workKey: null,
-      projectKey,
-      project: subject,
+      projectKey: subj.projectKey,
+      hasRoot: subj.hasRoot,
+      project: subj.subject,
       day: obs.eventDay || formatLocalDay(obs.eventAt),
       sourceType: obs.kind,
       actor: 'self',
@@ -850,6 +607,9 @@ export function buildCompanyBrief({
     });
   }
 
+  // Unify unrooted fact/evidence project keys with unique rooted project keys of the same display name
+  canonicalizeCardProjectKeys(rawCards);
+
   const asOf = new Date(nowMs).toISOString();
   const baseBrief = {
     v: 1,
@@ -861,11 +621,16 @@ export function buildCompanyBrief({
     audience: safeAudience,
     reader: safeReader,
     scopeRef: safeProjectScope,
-    templateRef: { id: template.id, digest: templateDigest },
+    templateRef: {
+      id: template.id,
+      digest: templateDigest,
+      maxItems: effectiveMaxItems,
+      maxChars: template.maxChars,
+    },
     digest: '0'.repeat(64),
     cards: [],
     coverage: {
-      gaps: [...live.gaps],
+      gaps: [...gaps],
       truncatedCards: 0,
       excludedNonSelf: excludedNonSelfCount,
       previousSessionCount: previousSessionObs.length,
@@ -884,28 +649,16 @@ export function buildCompanyBrief({
   }
 
   const droppedWorkKeys = new Set();
+  const internalCards = [];
   let seq = 1;
   for (const item of rawCards) {
     if (item.workKey && droppedWorkKeys.has(item.workKey)) {
       baseBrief.coverage.truncatedCards++;
       continue;
     }
-    const card = {
-      ref: `c${seq}`,
-      project: item.project,
-      projectKey: item.projectKey,
-      workKey: item.workKey,
-      day: item.day,
-      origin: item.origin,
-      sourceType: item.sourceType,
-      slot: item.slot,
-      maxStatus: item.maxStatus,
-      mustKeep: item.mustKeep,
-      summary: item.summary,
-      qualifier: item.qualifier,
-      nextStep: item.nextStep,
-    };
-    baseBrief.cards.push(card);
+    const ref = `c${seq}`;
+    const publicCard = toPublicCard(ref, item);
+    baseBrief.cards.push(publicCard);
     if (Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
       baseBrief.cards.pop();
       // NEVER silently drop a mustKeep rollback/blocker card — fail closed so risks cannot vanish
@@ -920,11 +673,13 @@ export function buildCompanyBrief({
       baseBrief.coverage.truncatedCards++;
       continue;
     }
+    internalCards.push({ ref, ...item });
     seq++;
   }
 
   while (baseBrief.cards.length > 0 && Buffer.byteLength(JSON.stringify(baseBrief), 'utf8') + 1 > budget) {
-    const popped = baseBrief.cards.pop();
+    baseBrief.cards.pop();
+    const popped = internalCards.pop();
     if (popped.mustKeep) {
       throw new DaytraceError(
         'MUST_KEEP_BUDGET_OVERFLOW',
@@ -934,8 +689,9 @@ export function buildCompanyBrief({
     }
     baseBrief.coverage.truncatedCards++;
     if (popped.workKey) {
-      for (let i = baseBrief.cards.length - 1; i >= 0; i--) {
-        if (baseBrief.cards[i].workKey === popped.workKey) {
+      for (let i = internalCards.length - 1; i >= 0; i--) {
+        if (internalCards[i].workKey === popped.workKey) {
+          internalCards.splice(i, 1);
           baseBrief.cards.splice(i, 1);
           baseBrief.coverage.truncatedCards++;
         }
@@ -951,32 +707,15 @@ export function buildCompanyBrief({
     reader: safeReader,
     scopeRef: safeProjectScope,
     templateRef: baseBrief.templateRef,
-    cards: baseBrief.cards,
+    cards: internalCards,
     gaps: baseBrief.coverage.gaps,
   };
   baseBrief.digest = sha256Hex(JSON.stringify(digestPayload));
 
-  const publicCards = baseBrief.cards.map((c) => ({
-    ref: c.ref,
-    project: c.project,
-    day: c.day,
-    origin: c.origin,
-    sourceType: c.sourceType,
-    slot: c.slot,
-    maxStatus: c.maxStatus,
-    mustKeep: c.mustKeep,
-    summary: c.summary,
-    qualifier: c.qualifier,
-    nextStep: c.nextStep,
-  }));
-
   return {
-    brief: {
-      ...baseBrief,
-      cards: publicCards,
-    },
+    brief: baseBrief,
     _internal: {
-      cardsByRef: new Map(baseBrief.cards.map((c) => [c.ref, c])),
+      cardsByRef: new Map(internalCards.map((c) => [c.ref, c])),
       template,
       privacy: cfg.privacy || {},
     },
@@ -1114,7 +853,9 @@ function buildDeterministicCompanyFallbackWithMeta(brief, template, privacy) {
         : card.mustKeep && card.maxStatus === 'blocked'
           ? '[风险/阻塞] '
           : '';
-    const qual = card.qualifier ? `；${cleanSafe(stripInternalMetaPhrases(card.qualifier), privacy, 0)}` : '';
+    const qual = shouldForceAttachQualifier(card)
+      ? `；${cleanSafe(stripInternalMetaPhrases(card.qualifier), privacy, 0)}`
+      : '';
     const nextMaxLen = card.mustKeep ? 0 : 100;
     const next = card.nextStep ? `；下一步：${cleanSafe(stripInternalMetaPhrases(card.nextStep), privacy, nextMaxLen)}` : '';
     grouped[card.slot].push(`${riskTag}${cleanObj}${cleanSum}${statusHint}${qual}${next}`);
@@ -1165,7 +906,6 @@ export function composeCompanyReport({
   if (!Number.isFinite(propAsOfMs)) {
     throw new DaytraceError('INVALID_PROPOSAL', 'Proposal is missing a valid ISO "asOf" timestamp.', 2);
   }
-  // Strict non-future check (matches contract)
   if (propAsOfMs > nowMs) {
     throw new DaytraceError('STALE_PROPOSAL', 'Proposal "asOf" timestamp is in the future.', 4);
   }
@@ -1345,13 +1085,20 @@ export function composeCompanyReport({
       continue;
     }
 
-    // Deterministic risk anchoring: mustKeep cards ALWAYS carry ground-truth status tag and original qualifiers
+    // Deterministic risk anchoring: mustKeep cards ALWAYS carry ground-truth status tag and mandatory qualifiers
     const hasRollbackCard = cards.some((c) => c.maxStatus === 'rolled_back');
     const hasBlockerCard = cards.some((c) => c.mustKeep && c.maxStatus === 'blocked');
 
     for (const r of refs) coveredRefs.add(r);
 
-    const qualifiers = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.qualifier)).filter(Boolean))];
+    const qualifiers = [
+      ...new Set(
+        cards
+          .filter((c) => shouldForceAttachQualifier(c))
+          .map((c) => stripInternalMetaPhrases(c.qualifier))
+          .filter(Boolean)
+      ),
+    ];
     const nextSteps = [...new Set(cards.map((c) => stripInternalMetaPhrases(c.nextStep)).filter(Boolean))];
     const anchors = [];
     if (hasRollbackCard) anchors.push('[已回滚]');
@@ -1368,7 +1115,6 @@ export function composeCompanyReport({
         line += `；下一步：${n}`;
       }
     }
-    // Final line check against internal IDs: strip and re-verify
     if (INTERNAL_ID_RE.test(normalizeForCheck(line))) {
       line = stripInternalMetaPhrases(line);
     }
