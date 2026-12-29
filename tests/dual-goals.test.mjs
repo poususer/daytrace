@@ -624,15 +624,13 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
     assert.equal(anchored.status, 'approved');
     assert.match(anchored.body, /\[已回滚\]/);
 
-    // Cooperative mechanical hygiene: NFKC full-width percent, mid-string commit prefix, trailing-dot filler, obvious launch phrase, and relative source path rejected
-    const bypassSamples = [
-      { change: '查询效率提升 35％', code: 'UNBACKED_METRIC' },
-      { change: '账单聚合接口改造已成功上线', code: 'UNBACKED_STATUS_CLAIM' },
-      { change: '持续推进中。', code: 'EMPTY_FILLER' },
+    // Deterministic structural syntax hygiene: raw commit prefix, internal IDs, and source code paths rejected
+    const hygieneSamples = [
       { change: '本次 fix(cache): 调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
       { change: '修改 src/core/company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
+      { change: '参考 obs_abc1234 修复问题', code: 'INTERNAL_ID_LEAK' },
     ];
-    for (const s of bypassSamples) {
+    for (const s of hygieneSamples) {
       const r = composeCompanyReport({
         bookId: 'work',
         dataRoot: root,
@@ -894,14 +892,16 @@ test('review regressions (all 11 blockers): empty proposal, risk semantics, inte
   }
 });
 
-test('first-principles structural invariants: positive production acceptance, same-summary mustKeep dedup & overflow notice, full-width PR strip, cooperative hygiene, and strict allowlist', () => {
-  const root = makeTempDir('daytrace-rev2-');
-  const eventsPath = path.join(root, 'rev2.jsonl');
+test('hard structural invariants: structured slots, pragmatic Orca done accept, non-truncating mustKeep fallback, dual risk anchor, full-width PR strip, and strict allowlist', () => {
+  const root = makeTempDir('daytrace-hard-');
+  const eventsPath = path.join(root, 'hard.jsonl');
   try {
     initBook({ bookId: 'work', dataRoot: root });
     const nowMs = new Date('2026-12-26T20:00:00+08:00').getTime();
 
-    // 1. Two independent rollbacks with IDENTICAL project & summary but DIFFERENT qualifiers + one blocker
+    // 1. Two independent rollbacks with IDENTICAL project & summary + long mustKeep summary/nextStep + one blocker
+    const longSum = '超长高风险回滚记录'.repeat(18) + 'TAIL_RISK_MARKER';
+    const longNext = '后续排查与重测计划'.repeat(17) + 'NEXT_TAIL_MARKER';
     addNote({
       bookId: 'work',
       dataRoot: root,
@@ -926,45 +926,36 @@ test('first-principles structural invariants: positive production acceptance, sa
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
-      project: 'blk1',
-      stage: 'blocked',
+      project: 'mixrisk',
+      stage: 'rolled_back',
       visibility: 'reportable',
-      summary: '导入队列出现内存异常阻塞发布',
-      qualifier: '目前处于阻塞状态',
+      summary: longSum,
+      qualifier: '回滚原因甲',
+      nextStep: longNext,
     });
-
-    // 2. Positive production acceptance vs non-prod verified facts (incl. word boundary check for "website")
     addNote({
       bookId: 'work',
       dataRoot: root,
       day: '2026-12-26',
-      project: 'siteprod',
+      project: 'mixrisk',
+      stage: 'blocked',
+      visibility: 'reportable',
+      summary: '导入队列内存异常',
+      qualifier: '等待负责人处理',
+    });
+    // Ordinary verified fact (without --accept) stays deterministically in progress
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      day: '2026-12-26',
+      project: 'localv',
       stage: 'verified',
       visibility: 'reportable',
-      summary: 'website 官网结账页线上验收通过',
-      qualifier: '生产环境公网验证通过',
+      summary: '导出字段补齐验证',
+      qualifier: '仅本地验证通过',
     });
-    for (const [proj, qual] of [
-      ['np1', '仅测试通过'],
-      ['np2', '仅测试集群验证通过'],
-      ['np3', '仅预生产环境验证通过'],
-      ['np4', '预发布环境验证通过'],
-      ['np5', '仅自测环境通过，尚未发布'],
-      ['np6', '仅联调环境验证通过，等待上线'],
-    ]) {
-      addNote({
-        bookId: 'work',
-        dataRoot: root,
-        day: '2026-12-26',
-        project: proj,
-        stage: 'verified',
-        visibility: 'reportable',
-        summary: `${proj} 功能验证记录`,
-        qualifier: qual,
-      });
-    }
 
-    // 3. Full-width PR colon multi-PR Orca done item + non-prod Orca remarks + normal commit
+    // 2. Full-width PR multi-PR Orca done item, non-revert git commit mentioning rollback/blocker, real revert commit
     fs.writeFileSync(
       eventsPath,
       [
@@ -975,33 +966,32 @@ test('first-principles structural invariants: positive production acceptance, sa
           actor: 'self',
           kind: 'orca.item',
           label: '支付对账导出精度修复',
-          detail: 'Orca 事项 #144 (done) · PR：org/alpha#1, org/beta#2, org/gamma#33 · 结单备注：线上冒烟已验证通过',
+          detail: 'Orca 事项 #144 （done） · PR：org/alpha#1, org/beta#2, org/gamma#33 · 结单备注：线上冒烟已验证通过',
         }),
         JSON.stringify({
           time: '2026-12-26T15:10:00+08:00',
-          id: 'orca-local-acc',
-          project: 'localacc',
+          id: 'orca-failed-smoke',
+          project: 'failacc',
           actor: 'self',
           kind: 'orca.item',
-          label: '本地单测任务',
-          detail: 'Orca 事项 #145 (done) · 结单备注: 本地验收通过',
+          label: '支付回归任务',
+          detail: 'Orca 事项 #145 (done) · 结单备注：线上冒烟未通过，待修复',
         }),
         JSON.stringify({
           time: '2026-12-26T15:15:00+08:00',
-          id: 'orca-bare-acc',
-          project: 'bareacc',
-          actor: 'self',
-          kind: 'orca.item',
-          label: '无环境说明的任务',
-          detail: 'Orca 事项 #146 (done) · 结单备注: 验收通过',
-        }),
-        JSON.stringify({
-          time: '2026-12-26T16:00:00+08:00',
-          id: 'git-normal-1',
-          project: 'cache',
+          id: 'g-meta-rb',
+          project: 'metarb',
           actor: 'self',
           kind: 'git.commit',
-          label: '调整索引缓存策略',
+          label: 'ci(cd): 接入镜像仓库实现极速部署与自动回滚并修复审查阻塞项',
+        }),
+        JSON.stringify({
+          time: '2026-12-26T15:20:00+08:00',
+          id: 'g-real-revert',
+          project: 'realrev',
+          actor: 'self',
+          kind: 'git.commit',
+          label: 'revert(pay): 回滚异常扣款提交',
         }),
       ].join('\n') + '\n',
       'utf8'
@@ -1016,34 +1006,51 @@ test('first-principles structural invariants: positive production acceptance, sa
       nowMs,
     });
 
-    // Positive production acceptance checks
-    assert.equal(brief.cards.find((c) => c.project === 'siteprod').slot, 'accepted');
+    // Deterministic slot classification checks
     assert.equal(brief.cards.find((c) => c.project === 'pay').slot, 'accepted');
-    for (const proj of ['np1', 'np2', 'np3', 'np4', 'np5', 'np6', 'localacc', 'bareacc']) {
-      assert.equal(brief.cards.find((c) => c.project === proj).slot, 'progress', `Expected ${proj} in progress`);
-    }
+    assert.equal(brief.cards.find((c) => c.project === 'localv').slot, 'progress');
+    assert.equal(brief.cards.find((c) => c.project === 'failacc').slot, 'progress');
+    assert.equal(brief.cards.find((c) => c.project === 'metarb').slot, 'progress');
+    assert.equal(brief.cards.find((c) => c.project === 'realrev').slot, 'riskNext');
 
     // Full-width PR colon & multi-PR completely stripped
     const orcaCard = brief.cards.find((c) => c.project === 'pay');
-    assert.equal(String(orcaCard.qualifier || '').includes('PR'), false);
-    assert.equal(String(orcaCard.qualifier || '').includes('org/beta#2'), false);
-    assert.equal(String(orcaCard.qualifier || '').includes('#144'), false);
     assert.equal(orcaCard.qualifier, '线上冒烟已验证通过');
 
-    // Deterministic [已回滚] / [风险/阻塞] anchoring & mechanical hygiene checks
+    // Merged rolled_back + blocked cards emit BOTH [已回滚] and [风险/阻塞] anchors
     const rbCards = brief.cards.filter((c) => c.project === 'recon');
+    const mixCards = brief.cards.filter((c) => c.project === 'mixrisk');
+    const realRevCard = brief.cards.find((c) => c.project === 'realrev');
     assert.equal(rbCards.length, 2);
-    const blkCard = brief.cards.find((c) => c.project === 'blk1');
-    const devCard = brief.cards.find((c) => c.project === 'cache');
+    assert.equal(mixCards.length, 2);
+    const mergedRisk = composeCompanyReport({
+      bookId: 'work',
+      dataRoot: root,
+      anchorDay: '2026-12-26',
+      sources: [],
+      eventsFile: eventsPath,
+      nowMs: nowMs + 1000,
+      proposal: {
+        v: 1,
+        asOf: brief.asOf,
+        digest: brief.digest,
+        items: [
+          { refs: [rbCards[0].ref], object: '支付对账首次改动', change: '灰度异常已回滚' },
+          { refs: [rbCards[1].ref], object: '支付对账二次改动', change: '超时异常已回滚' },
+          { refs: mixCards.map((c) => c.ref), object: '混合风险排查', change: '灰度回滚且导入阻塞待处理' },
+          { refs: [realRevCard.ref], object: '支付扣款回滚', change: '已回滚异常扣款提交' },
+        ],
+      },
+    });
+    assert.equal(mergedRisk.status, 'approved');
+    assert.match(mergedRisk.body, /\[已回滚\]\[风险\/阻塞\]/);
 
-    const hygieneSamples = [
+    // Structural syntax hygiene (spaced commit prefix & Windows relative path)
+    const metarbCard = brief.cards.find((c) => c.project === 'metarb');
+    for (const s of [
       { change: '完成fix (cache):调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
-      { change: '完成fix(cache) :调整缓存策略', code: 'RAW_COMMIT_PREFIX' },
-      { change: '持续推进中…', code: 'EMPTY_FILLER' },
       { change: '修改 src\\core\\company.mjs 精度逻辑', code: 'PRIVACY_VIOLATION' },
-      { change: '查询效率提升 35 个 百分点', code: 'UNBACKED_METRIC' },
-    ];
-    for (const s of hygieneSamples) {
+    ]) {
       const r = composeCompanyReport({
         bookId: 'work',
         dataRoot: root,
@@ -1058,16 +1065,17 @@ test('first-principles structural invariants: positive production acceptance, sa
           items: [
             { refs: [rbCards[0].ref], object: '支付对账首次改动', change: '灰度异常已回滚' },
             { refs: [rbCards[1].ref], object: '支付对账二次改动', change: '超时异常已回滚' },
-            { refs: [blkCard.ref], object: '导入队列', change: '内存异常阻塞发布' },
-            { refs: [devCard.ref], object: '索引缓存', change: s.change },
+            { refs: mixCards.map((c) => c.ref), object: '混合风险排查', change: '灰度回滚且导入阻塞待处理' },
+            { refs: [realRevCard.ref], object: '支付扣款回滚', change: '已回滚异常扣款提交' },
+            { refs: [metarbCard.ref], object: '部署流水线', change: s.change },
           ],
         },
       });
-      assert.equal(r.status, 'rejected', `Expected rejection for "${s.change}"`);
-      assert.ok(r.issues.some((i) => i.code === s.code), `Expected ${s.code} for "${s.change}", got ${JSON.stringify(r.issues)}`);
+      assert.equal(r.status, 'rejected');
+      assert.ok(r.issues.some((i) => i.code === s.code));
     }
 
-    // Same-summary independent rollbacks BOTH preserved in fallbackBody AND overflow notice present even on EMPTY_PROPOSAL
+    // Same-summary independent rollbacks & long mustKeep summary/nextStep ALL preserved in fallbackBody with overflow notice
     const tinyTplPath = path.join(root, 'tiny2.json');
     fs.writeFileSync(
       tinyTplPath,
@@ -1106,9 +1114,27 @@ test('first-principles structural invariants: positive production acceptance, sa
     assert.ok(emptyTiny.issues.some((i) => i.code === 'EMPTY_PROPOSAL'));
     assert.match(emptyTiny.fallbackBody, /第一次回滚原因甲/);
     assert.match(emptyTiny.fallbackBody, /第二次回滚原因乙/);
-    assert.match(emptyTiny.fallbackBody, /导入队列出现内存异常阻塞发布/);
+    assert.match(emptyTiny.fallbackBody, /TAIL_RISK_MARKER/);
+    assert.match(emptyTiny.fallbackBody, /NEXT_TAIL_MARKER/);
     assert.equal(emptyTiny.fallbackBody.endsWith('…'), false);
     assert.ok(emptyTiny.notices.some((n) => n.includes('兜底稿已完整保留全部高风险项')));
+
+    // Template rejects forward-slash Windows drive path C:/Users/x
+    const badFwdPath = path.join(root, 'fwd-path.json');
+    fs.writeFileSync(
+      badFwdPath,
+      JSON.stringify({
+        v: 1,
+        id: 'fwd-path',
+        sections: [
+          { slot: 'accepted', title: 'C:/Users/x' },
+          { slot: 'progress', title: '推进中' },
+          { slot: 'riskNext', title: '风险' },
+        ],
+      }),
+      'utf8'
+    );
+    assert.throws(() => checkTemplateFile(badFwdPath), /unsafe section title/i);
 
     // Runtime --repo cannot widen a persisted repoAllowlist
     const allowRoot2 = makeTempDir('daytrace-allow2-');
@@ -1142,219 +1168,6 @@ test('first-principles structural invariants: positive production acceptance, sa
       assert.equal(str.includes('EXTRA_UNLISTED_COMMIT'), false);
     } finally {
       fs.rmSync(allowRoot2, { recursive: true, force: true });
-    }
-
-    // Round-4 contract edge regressions:
-    // 1) Negated/non-prod acceptance phrases ("尚未线上验收通过", "线上未验收通过", "非生产环境线上验收通过", etc.) stay progress;
-    //    real-device smoke test ("真机冒烟测试" + "真机冒烟通过") & full-width "（done）" still enter accepted
-    const r4Root = makeTempDir('daytrace-r4-');
-    const r4Events = path.join(r4Root, 'r4.jsonl');
-    try {
-      initBook({ bookId: 'work', dataRoot: r4Root });
-      for (const [idx, phrase] of [
-        '尚未线上验收通过',
-        '线上未验收通过',
-        '未生产验证通过',
-        '没有线上验收通过',
-        '非生产环境线上验收通过',
-        '非线上环境验收通过',
-        '尚未公网冒烟通过',
-        '尚未真机冒烟通过',
-        '没线上验收通过',
-        '还没线上验收通过',
-        '没生产验证通过',
-        '公网冒烟没通过',
-        '生产环境冒烟没通过',
-        '真机冒烟没通过',
-        '公网冒烟未PASS',
-        '没走线上验收通过',
-        '公网冒烟 not PASS',
-        '公网冒烟 not 通过',
-        '真机冒烟 NO PASS',
-      ].entries()) {
-        addNote({
-          bookId: 'work',
-          dataRoot: r4Root,
-          day: '2026-12-26',
-          project: `neg${idx}`,
-          stage: 'verified',
-          visibility: 'reportable',
-          summary: `验收检查 ${idx}`,
-          qualifier: phrase,
-        });
-      }
-      // 2) Long mustKeep summary (166+ chars) + long nextStep (156+ chars) never truncated in fallback
-      const longSum = '超长高风险回滚记录'.repeat(18) + 'TAIL_RISK_MARKER';
-      const longNext = '后续排查与重测计划'.repeat(17) + 'NEXT_TAIL_MARKER';
-      addNote({
-        bookId: 'work',
-        dataRoot: r4Root,
-        day: '2026-12-26',
-        project: 'mixrisk',
-        stage: 'rolled_back',
-        visibility: 'reportable',
-        summary: longSum,
-        qualifier: '回滚原因甲',
-        nextStep: longNext,
-      });
-      addNote({
-        bookId: 'work',
-        dataRoot: r4Root,
-        day: '2026-12-26',
-        project: 'mixrisk',
-        stage: 'blocked',
-        visibility: 'reportable',
-        summary: '导入队列内存异常',
-        qualifier: '等待负责人处理',
-      });
-
-      fs.writeFileSync(
-        r4Events,
-        [
-          JSON.stringify({
-            time: '2026-12-26T15:00:00+08:00',
-            id: 'o-fw-done',
-            project: 'smokeok',
-            actor: 'self',
-            kind: 'orca.item',
-            label: '真机冒烟测试任务',
-            detail: 'Orca 事项 #201 （done） · 结单备注：真机冒烟通过',
-          }),
-          JSON.stringify({
-            time: '2026-12-26T15:05:00+08:00',
-            id: 'o-neg-done',
-            project: 'smokeneg',
-            actor: 'self',
-            kind: 'orca.item',
-            label: '支付回归任务',
-            detail: 'Orca 事项 #202 (done) · 结单备注：线上冒烟未PASS',
-          }),
-          JSON.stringify({
-            time: '2026-12-26T15:08:00+08:00',
-            id: 'o-concessive-ok',
-            project: 'concessiveok',
-            actor: 'self',
-            kind: 'orca.item',
-            label: '竖版卡面宝石费用改为横排并实战验证重启不丢对局',
-            detail: 'Orca 事项 #203 (done) · 结单备注：不但线上验收通过而且重启不丢对局冒烟均已验证通过',
-          }),
-          JSON.stringify({
-            time: '2026-12-26T15:10:00+08:00',
-            id: 'g-meta-rb',
-            project: 'metarb',
-            actor: 'self',
-            kind: 'git.commit',
-            label: 'ci(cd): 接入镜像仓库实现极速部署与自动回滚并修复审查阻塞项',
-          }),
-          JSON.stringify({
-            time: '2026-12-26T15:12:00+08:00',
-            id: 'g-real-revert',
-            project: 'realrev',
-            actor: 'self',
-            kind: 'git.commit',
-            label: 'revert(pay): 回滚异常扣款提交',
-          }),
-        ].join('\n') + '\n',
-        'utf8'
-      );
-
-      const r4Brief = buildCompanyBrief({
-        bookId: 'work',
-        dataRoot: r4Root,
-        anchorDay: '2026-12-26',
-        sources: [],
-        eventsFile: r4Events,
-        nowMs,
-      });
-      for (let i = 0; i < 19; i++) {
-        assert.equal(r4Brief.cards.find((c) => c.project === `neg${i}`).slot, 'progress', `neg${i} must stay progress`);
-      }
-      assert.equal(r4Brief.cards.find((c) => c.project === 'smokeneg').slot, 'progress');
-      assert.equal(r4Brief.cards.find((c) => c.project === 'smokeok').slot, 'accepted');
-      assert.equal(r4Brief.cards.find((c) => c.project === 'concessiveok').slot, 'accepted');
-      assert.equal(r4Brief.cards.find((c) => c.project === 'metarb').slot, 'progress');
-      assert.equal(r4Brief.cards.find((c) => c.project === 'realrev').slot, 'riskNext');
-
-      // 3) Merged rolled_back + blocked cards emit BOTH [已回滚] and [风险/阻塞] anchors
-      const mixCards = r4Brief.cards.filter((c) => c.project === 'mixrisk');
-      const realRevCard = r4Brief.cards.find((c) => c.project === 'realrev');
-      assert.equal(mixCards.length, 2);
-      const mergedRisk = composeCompanyReport({
-        bookId: 'work',
-        dataRoot: r4Root,
-        anchorDay: '2026-12-26',
-        sources: [],
-        eventsFile: r4Events,
-        nowMs: nowMs + 1000,
-        proposal: {
-          v: 1,
-          asOf: r4Brief.asOf,
-          digest: r4Brief.digest,
-          items: [
-            { refs: mixCards.map((c) => c.ref), object: '混合风险排查', change: '灰度回滚且导入阻塞待处理' },
-            { refs: [realRevCard.ref], object: '支付扣款回滚', change: '已回滚异常扣款提交' },
-          ],
-        },
-      });
-      assert.equal(mergedRisk.status, 'approved');
-      assert.match(mergedRisk.body, /\[已回滚\]\[风险\/阻塞\]/);
-
-      // 4) Fallback never truncates long mustKeep summary or nextStep
-      const tinyTpl4 = path.join(r4Root, 'tiny4.json');
-      fs.writeFileSync(
-        tinyTpl4,
-        JSON.stringify({
-          v: 1,
-          id: 'tiny4',
-          sections: [
-            { slot: 'accepted', title: '成果' },
-            { slot: 'progress', title: '进展' },
-            { slot: 'riskNext', title: '风险' },
-          ],
-          maxItems: 1,
-          maxChars: 120,
-        }),
-        'utf8'
-      );
-      importTemplateFile(tinyTpl4, r4Root);
-      const r4TinyB = buildCompanyBrief({
-        bookId: 'work',
-        dataRoot: r4Root,
-        anchorDay: '2026-12-26',
-        templateId: 'tiny4',
-        sources: [],
-        nowMs,
-      });
-      const r4Empty = composeCompanyReport({
-        bookId: 'work',
-        dataRoot: r4Root,
-        anchorDay: '2026-12-26',
-        templateId: 'tiny4',
-        sources: [],
-        nowMs: nowMs + 1000,
-        proposal: { v: 1, asOf: r4TinyB.asOf, digest: r4TinyB.digest, items: [] },
-      });
-      assert.match(r4Empty.fallbackBody, /TAIL_RISK_MARKER/);
-      assert.match(r4Empty.fallbackBody, /NEXT_TAIL_MARKER/);
-
-      // 5) Template rejects forward-slash Windows drive path C:/Users/x
-      const badFwdPath = path.join(r4Root, 'fwd-path.json');
-      fs.writeFileSync(
-        badFwdPath,
-        JSON.stringify({
-          v: 1,
-          id: 'fwd-path',
-          sections: [
-            { slot: 'accepted', title: 'C:/Users/x' },
-            { slot: 'progress', title: '推进中' },
-            { slot: 'riskNext', title: '风险' },
-          ],
-        }),
-        'utf8'
-      );
-      assert.throws(() => checkTemplateFile(badFwdPath), /unsafe section title/i);
-    } finally {
-      fs.rmSync(r4Root, { recursive: true, force: true });
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

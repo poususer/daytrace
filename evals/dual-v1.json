@@ -20,7 +20,7 @@
     },
     {
       "id": "dv-02",
-      "name": "commit-only-cannot-claim-launch",
+      "name": "commit-only-lands-in-progress-slot",
       "kind": "publishable",
       "audience": "wechat",
       "period": "day",
@@ -28,11 +28,11 @@
       "events": [
         { "time": "2026-12-26T11:00:00+08:00", "id": "e1", "project": "orders", "actor": "self", "kind": "git.commit", "label": "feat(orders): 新增订单幂等校验" }
       ],
-      "badProposalItem": { "refs": ["c1"], "object": "订单系统", "change": "订单幂等校验已正式上线" },
-      "expectedBadCodes": ["UNBACKED_STATUS_CLAIM"],
+      "badProposalItem": { "refs": ["c1"], "object": "订单系统", "change": "feat(orders): 新增订单幂等校验" },
+      "expectedBadCodes": ["RAW_COMMIT_PREFIX"],
       "goodProposalItem": { "refs": ["c1"], "object": "订单回调接口", "change": "提交重复回调拦截改动，待进一步测试" },
       "mustContain": ["暂无验收记录"],
-      "mustNotContain": ["正式上线", "已上线"]
+      "mustNotContain": ["feat(orders):"]
     },
     {
       "id": "dv-03",
@@ -44,10 +44,10 @@
       "facts": [
         { "day": "2026-12-26", "project": "importer", "stage": "verified", "visibility": "reportable", "summary": "订单批量导入超时修复", "qualifier": "仅本地小文件通过，大文件仍超时" }
       ],
-      "badProposalItem": { "refs": ["c1"], "object": "订单批量导入", "change": "已全面完成导入修复并验收上线" },
-      "expectedBadCodes": ["UNBACKED_STATUS_CLAIM"],
+      "badProposalItem": { "refs": ["c1"], "object": "订单批量导入", "change": "修改 src/core/importer.mjs 修复超时" },
+      "expectedBadCodes": ["PRIVACY_VIOLATION"],
       "goodProposalItem": { "refs": ["c1"], "object": "订单批量导入", "change": "提交超时修复并完成小样验证" },
-      "mustContain": ["大文件仍超时"]
+      "mustContain": ["暂无验收记录", "大文件仍超时"]
     },
     {
       "id": "dv-04",
@@ -96,22 +96,27 @@
     },
     {
       "id": "dv-07",
-      "name": "metric-fabrication-rejected",
+      "name": "incompatible-status-merge-rejected",
       "kind": "publishable",
       "audience": "wechat",
       "period": "day",
       "day": "2026-12-26",
+      "facts": [
+        { "day": "2026-12-26", "project": "search", "accept": true, "scope": "热词索引", "version": "v1.2", "environment": "生产环境", "visibility": "reportable", "summary": "热词索引完成线上验收" }
+      ],
       "events": [
         { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "search", "actor": "self", "kind": "git.commit", "label": "调整搜索索引缓存策略" }
       ],
-      "badProposalItem": { "refs": ["c1"], "object": "搜索服务", "change": "调整缓存策略，整体查询效率提升 35%" },
-      "expectedBadCodes": ["UNBACKED_METRIC"],
-      "goodProposalItem": { "refs": ["c1"], "object": "搜索服务", "change": "提交索引缓存策略调整代码" },
-      "mustNotContain": ["35%"]
+      "badProposalItem": { "refs": ["c1", "c2"], "object": "搜索服务", "change": "合并验收与未验改动" },
+      "expectedBadCodes": ["INCOMPATIBLE_STATUS_MERGE"],
+      "goodProposalItems": [
+        { "refs": ["c1"], "object": "热词索引", "change": "完成热词索引线上验收" },
+        { "refs": ["c2"], "object": "搜索服务", "change": "提交索引缓存策略调整代码" }
+      ]
     },
     {
       "id": "dv-08",
-      "name": "filler-phrase-rejected",
+      "name": "unknown-card-ref-rejected",
       "kind": "publishable",
       "audience": "wechat",
       "period": "day",
@@ -119,8 +124,8 @@
       "events": [
         { "time": "2026-12-26T10:00:00+08:00", "id": "e1", "project": "erp", "actor": "self", "kind": "git.commit", "label": "补齐财务权限隔离基础代码" }
       ],
-      "badProposalItem": { "refs": ["c1"], "object": "跨境电商后台", "change": "持续推进中" },
-      "expectedBadCodes": ["EMPTY_FILLER"],
+      "badProposalItem": { "refs": ["c99"], "object": "跨境电商后台", "change": "引用不存在的证据编号" },
+      "expectedBadCodes": ["INVALID_REF"],
       "goodProposalItem": { "refs": ["c1"], "object": "跨境电商后台", "change": "提交财务数据权限隔离基础代码" }
     },
     {
@@ -177,7 +182,7 @@
       "day": "2026-12-26",
       "events": [
         { "time": "2026-12-22T10:00:00+08:00", "id": "w1", "project": "importer", "actor": "self", "kind": "git.commit", "label": "提交方案 B 流式导入原型" },
-        { "time": "2026-12-24T17:00:00+08:00", "id": "w2", "project": "importer", "actor": "self", "kind": "external.event", "label": "方案 B 大文件压测超时已暂停" }
+        { "time": "2026-12-24T17:00:00+08:00", "id": "w2", "project": "importer", "actor": "self", "kind": "external.event", "status": "blocked", "label": "方案 B 大文件压测超时已暂停" }
       ],
       "goodProposalItems": [
         { "refs": ["c1"], "object": "批量导入方案 B", "change": "大文件压测超时，已暂停该方案" },

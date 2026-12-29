@@ -108,11 +108,16 @@ function loadGenericEventsFile(eventsFilePath, { startMs, endMs, privacy = {} })
       .replace(/[^a-zA-Z0-9._-]/g, '')
       .slice(0, 40);
 
+    const rawStatus = String(obj.status || obj.stage || '').trim().toLowerCase();
+    const allowedStatuses = new Set(['rolled_back', 'blocked', 'accepted', 'verified', 'decided', 'committed']);
+    const status = allowedStatuses.has(rawStatus) ? rawStatus : null;
+
     observations.push({
       sourceId: 'events-file',
       adapter: 'events-file',
       objectKey: String(obj.id || obj.objectKey || `line:${idx + 1}`).slice(0, 120),
       kind: rawKind || 'external.event',
+      status,
       eventAt,
       eventDay: formatLocalDay(eventAt),
       actor,

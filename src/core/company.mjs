@@ -57,29 +57,18 @@ const ALLOWED_SECTION_KEYS = new Set(['slot', 'title']);
 const FORBIDDEN_TEMPLATE_TITLE_RE =
   /(?:<script|javascript:|https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\{\{|\$\{)/i;
 
+// Deterministic structural syntax hygiene (ASCII prefixes, internal IDs, source paths) — NOT Chinese semantic censorship
 const COMMIT_PREFIX_ANYWHERE_RE =
   /(?<![A-Za-z0-9_])(?:feat|fix|chore|refactor|docs|test|style|perf|ci|build|revert)(?:\s*\([^)]*\))?\s*!?:\s*/i;
 const INTERNAL_ID_RE =
   /\b(?:obs|fct|rev|wrk|chk|rep)_[a-z0-9]{4,}\b|\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b|#\d+\b|\bc\d{1,3}\b/i;
 const RELATIVE_CODE_PATH_RE =
   /(?<![A-Za-z0-9_])(?:[A-Za-z0-9._-]+[\\/])+[A-Za-z0-9._-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|kt|sql|json|yaml|yml|toml|sh|ps1|md|css|scss|html|vue|svelte|c|cpp|h|hpp|rb|php|swift|dart)(?![A-Za-z0-9_])/i;
-const FILLER_PHRASE_RE =
-  /^(?:持续推进(?:中)?|推进中|相关工作|日常开发|处理了?一些问题|优化了?一些(?:东西|内容)|做了?点改动|常规维护)$/i;
-// Best-effort cooperative sanity guardrails (NOT an adversarial Chinese NLP firewall; semantic phrasing is owned by Skill + evals)
-const UNBACKED_ACCEPTED_RE =
-  /(?<![未尚暂待不没])(?:已(?:经)?(?:正式|全量|成功|顺利)?上线|已(?:经)?(?:线上)?验收|已验收上线|全面完成|全部完成|通过(?:线上)?验收)/;
-const METRIC_CLAIM_RE = /(\d+(?:\.\d+)?)\s*(%|个?\s*百分点|倍|小时|分钟|min|人天|天|ms|毫秒|秒|qps|tps|mb|gb|kb)/gi;
+const GIT_REVERT_COMMIT_RE = /^revert(?:\([^)]*\))?[:\s]/i;
 
-// Positive production-evidence boundary: verified facts & Orca done remarks require explicit online/production pass evidence AND zero non-prod/negation markers
-const NON_PROD_GUARD_RE =
-  /(?:仅本地|本机|本地|内网|自测|联调|仅测试|测试环境|测试集群|测试库|测试服|测试验收|测试通过|单元测试|开发|预发|预生产|灰度|沙箱|小样|小文件|\b(?:local|dev|test|qa|sit|uat|staging|sandbox|fail(?:ed)?|pending)\b|(?:(?:尚未|暂未|并未|还没|未|没(?:有)?|无(?:法)?|非)|\b(?:not(?!\s+only)|no|never|cannot|without)\b)[^，。；\n]{0,12}(?:线上|生产|公网|真机|上线|验收|验证|冒烟|通过|PASS|发布)|不(?:通过|验收|验证|合格|达标|上线|发布|生效)|失败|待修复|待验收|待部署|尚未部署|未部署|待上线|等待上线|待发布|等待发布)/i;
-const POSITIVE_PROD_ACCEPT_RE =
-  /(?:(?:线上|生产|公网|真机)[^，。；\n未没无非]{0,24}(?:验收通过|已验收|已验证通过|验证通过|已通过|冒烟(?![^，。；\n]{0,10}\b(?:not|no|never|fail)\b)[^，。；\n未没无非]{0,10}(?:PASS|通过))|已上线验收)/i;
-const ROLLBACK_RE = /(?:已回滚|回滚|已撤回|撤回(?:了|本次)?|revert)/i;
-const ROLLBACK_OR_BLOCK_RE = /(?:已回滚|回滚|已撤回|revert|阻塞|故障|异常.*(?:回滚|撤回)|压测.*超时.*暂停)/i;
-const GIT_REVERT_COMMIT_RE = /^(?:revert(?:\([^)]*\))?[:：\s]|回滚本次|已回滚)/i;
-const NON_INCIDENT_WORK_RE =
-  /(?:自动回滚|回滚(?:能力|机制|回归|测试|用例)|撤回检索|修复[^，。；\n]{0,12}阻塞|审查[^，。；\n]{0,8}阻塞|阻塞(?:项|修复|治理))/;
+// Pragmatic hint for Orca (done) closure notes with explicit online/production smoke pass (cooperative signal, not an NLP firewall)
+const ORCA_ONLINE_ACCEPT_HINT_RE = /(?:线上|生产|公网|真机).*(?:验收通过|已验收|验证通过|冒烟.*(?:PASS|通过))/i;
+const ORCA_FAIL_HINT_RE = /(?:未通过|没通过|失败|待修复|\b(?:fail|failed|not\s+pass)\b)/i;
 
 function normalizeForCheck(str) {
   return String(str || '').normalize('NFKC');
@@ -326,18 +315,13 @@ export function updateCompanyRepoAllowlist({ bookId, dataRoot = getDataRoot(), r
 }
 
 function classifyFactCard(fact) {
-  const combined = normalizeForCheck(`${fact.summary || ''} ${fact.qualifier || ''}`);
-  if (fact.stage === 'rolled_back' || fact.stage === 'blocked' || ROLLBACK_OR_BLOCK_RE.test(combined)) {
-    return {
-      slot: 'riskNext',
-      maxStatus: fact.stage === 'rolled_back' || ROLLBACK_RE.test(combined) ? 'rolled_back' : 'blocked',
-      mustKeep: true,
-    };
+  if (fact.stage === 'rolled_back') {
+    return { slot: 'riskNext', maxStatus: 'rolled_back', mustKeep: true };
+  }
+  if (fact.stage === 'blocked') {
+    return { slot: 'riskNext', maxStatus: 'blocked', mustKeep: true };
   }
   if (fact.source_type === 'manual_accept_v1') {
-    return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
-  }
-  if (fact.stage === 'verified' && POSITIVE_PROD_ACCEPT_RE.test(combined) && !NON_PROD_GUARD_RE.test(combined)) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
   if (fact.stage === 'verified') {
@@ -350,30 +334,28 @@ function classifyFactCard(fact) {
 }
 
 function classifyEvidenceCard(obs) {
-  const combined = normalizeForCheck(`${obs.label || ''} ${obs.detail || ''}`);
+  if (obs.status === 'rolled_back') {
+    return { slot: 'riskNext', maxStatus: 'rolled_back', mustKeep: true };
+  }
+  if (obs.status === 'blocked') {
+    return { slot: 'riskNext', maxStatus: 'blocked', mustKeep: true };
+  }
+  if (obs.status === 'accepted') {
+    return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
+  }
   if (obs.kind === 'git.commit') {
     if (GIT_REVERT_COMMIT_RE.test(normalizeForCheck(obs.label || ''))) {
       return { slot: 'riskNext', maxStatus: 'rolled_back', mustKeep: true };
     }
     return { slot: 'progress', maxStatus: 'committed', mustKeep: false };
   }
-  if (obs.kind === 'orca.session' || obs.kind === 'agent.session') {
-    return { slot: 'progress', maxStatus: 'in_progress', mustKeep: false };
-  }
-  if (ROLLBACK_OR_BLOCK_RE.test(combined) && !NON_INCIDENT_WORK_RE.test(combined)) {
-    return {
-      slot: 'riskNext',
-      maxStatus: ROLLBACK_RE.test(combined) ? 'rolled_back' : 'blocked',
-      mustKeep: true,
-    };
-  }
-  // Pragmatic acceptance rule: Orca done item with explicit positive online/production acceptance remarks and zero non-prod/negation markers
+  // Pragmatic acceptance hint for Orca (done) items carrying explicit online/production smoke pass remarks
   const normDetail = normalizeForCheck(obs.detail || '');
   if (
     obs.kind === 'orca.item' &&
     /\(done\)/i.test(normDetail) &&
-    POSITIVE_PROD_ACCEPT_RE.test(normDetail) &&
-    !NON_PROD_GUARD_RE.test(combined)
+    ORCA_ONLINE_ACCEPT_HINT_RE.test(normDetail) &&
+    !ORCA_FAIL_HINT_RE.test(normDetail)
   ) {
     return { slot: 'accepted', maxStatus: 'accepted', mustKeep: false };
   }
@@ -1001,17 +983,6 @@ export function buildCompanyBrief({
   };
 }
 
-function extractNumbers(text) {
-  const norm = normalizeForCheck(text);
-  const found = new Set();
-  METRIC_CLAIM_RE.lastIndex = 0;
-  let m;
-  while ((m = METRIC_CLAIM_RE.exec(norm)) !== null) {
-    found.add(`${m[1]}${m[2].replace(/\s+/g, '').toLowerCase()}`);
-  }
-  return found;
-}
-
 function buildNotices(brief) {
   const notices = [];
   if (brief.coverage.gaps.length > 0) {
@@ -1339,7 +1310,6 @@ export function composeCompanyReport({
     const normObj = normalizeForCheck(rawObj);
     const normChange = normalizeForCheck(rawChange);
     const normCombined = `${normObj} ${normChange}`;
-    const fillerCandidate = normChange.replace(/[。！!？?，,；;….\s]+$/g, '').trim();
 
     if (COMMIT_PREFIX_ANYWHERE_RE.test(normChange) || COMMIT_PREFIX_ANYWHERE_RE.test(normObj)) {
       issues.push({ index: i, code: 'RAW_COMMIT_PREFIX', message: 'Translate commit prefixes into plain language.' });
@@ -1357,10 +1327,6 @@ export function composeCompanyReport({
       });
       continue;
     }
-    if (FILLER_PHRASE_RE.test(fillerCandidate)) {
-      issues.push({ index: i, code: 'EMPTY_FILLER', message: 'Avoid generic filler phrases; state the concrete change.' });
-      continue;
-    }
 
     const objSan = sanitizeText(rawObj, {
       maxLength: 40,
@@ -1376,34 +1342,6 @@ export function composeCompanyReport({
     });
     if (objSan.redacted || chgSan.redacted || objSan.dropped || chgSan.dropped) {
       issues.push({ index: i, code: 'PRIVACY_VIOLATION', message: 'Proposal text contained local path, secret, or redacted pattern.' });
-      continue;
-    }
-
-    if (finalSlot !== 'accepted' && UNBACKED_ACCEPTED_RE.test(normCombined)) {
-      issues.push({
-        index: i,
-        code: 'UNBACKED_STATUS_CLAIM',
-        message: 'Cannot claim production acceptance/launch for unaccepted evidence.',
-      });
-      continue;
-    }
-
-    const citedText = cards.map((c) => `${c.summary} ${c.qualifier || ''} ${c.nextStep || ''}`).join(' ');
-    const citedNums = extractNumbers(citedText);
-    const propNums = extractNumbers(normCombined);
-    let fabricatedMetric = null;
-    for (const num of propNums) {
-      if (!citedNums.has(num)) {
-        fabricatedMetric = num;
-        break;
-      }
-    }
-    if (fabricatedMetric) {
-      issues.push({
-        index: i,
-        code: 'UNBACKED_METRIC',
-        message: `Metric "${fabricatedMetric}" is not supported by cited evidence.`,
-      });
       continue;
     }
 
