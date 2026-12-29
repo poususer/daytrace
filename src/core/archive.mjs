@@ -47,23 +47,45 @@ function resolveTrustedArchiveRoot(cfg, dataRoot) {
   if (root.startsWith('\\\\') || root.startsWith('//')) {
     throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Network/UNC paths are not allowed for personal archives.', 3);
   }
-  // Check every existing ancestor up to root itself for symlinks/junctions
-  const parsed = path.parse(root);
-  const relFromDrive = path.relative(parsed.root, root);
-  let cur = parsed.root;
-  for (const seg of relFromDrive.split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, seg);
-    const st = safeLstat(cur);
-    if (!st) break;
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new DaytraceError(
-        'UNTRUSTED_ARCHIVE_ROOT',
-        'Archive root and its ancestors must be real local directories (symlinks/junctions are refused).',
-        3
-      );
+  const directSt = safeLstat(root);
+  if (directSt && (directSt.isSymbolicLink() || !directSt.isDirectory())) {
+    throw new DaytraceError(
+      'UNTRUSTED_ARCHIVE_ROOT',
+      'Archive root must be a real local directory (symlinks/junctions are refused).',
+      3
+    );
+  }
+  // Canonicalize existing OS-level parent symlinks (e.g. macOS /var -> /private/var) while preserving root check
+  const tail = [];
+  let probe = root;
+  while (!safeLstat(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    tail.unshift(path.basename(probe));
+    probe = parent;
+  }
+  let resolvedRoot = root;
+  const probeSt = safeLstat(probe);
+  if (probeSt) {
+    if (probe === root && (probeSt.isSymbolicLink() || !probeSt.isDirectory())) {
+      throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', 'Archive root is not a real local directory.', 3);
+    }
+    try {
+      const realProbe = fs.realpathSync(probe);
+      resolvedRoot = tail.length > 0 ? path.join(realProbe, ...tail) : realProbe;
+    } catch (err) {
+      throw new DaytraceError('UNTRUSTED_ARCHIVE_ROOT', `Cannot resolve archive root: ${err.message}`, 3);
     }
   }
-  return root;
+  const finalSt = safeLstat(resolvedRoot);
+  if (finalSt && (finalSt.isSymbolicLink() || !finalSt.isDirectory())) {
+    throw new DaytraceError(
+      'UNTRUSTED_ARCHIVE_ROOT',
+      'Archive root must be a real local directory (symlinks/junctions are refused).',
+      3
+    );
+  }
+  return resolvedRoot;
 }
 
 /**
