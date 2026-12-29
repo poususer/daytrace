@@ -195,8 +195,8 @@ function showHelp() {
   compose --profile company --input -|<file.json> [--template <id>] [--period day|week|month] [--day YYYY-MM-DD]
           [--audience wechat|feishu] [--reader general|handoff] [--project <项目>] [--sources ...] [--events-file ...] [--repo ...]
       核对模型提交的短句提案并按绑定模板排稿（硬校验引用、槽位边界、隐私脱敏、提交前缀与回滚/限定保留）
-  archive list|preview|write [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
-      管理个人周/月 Markdown 归档（严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
+  archive list|preview|write --dir <path> [--book work] [--period week|month] [--day YYYY-MM-DD] [--sources ...] [--events-file ...] [--repo ...] [--no-scan] [--json]
+      管理个人周/月 Markdown 归档（目标目录由调用方显式指定，严守手改不覆盖、冲突另存候选、绝不把私密正文回传给模型）
   template list|check <file>|import <file>|default <id|reset> [--book work] [--json]
       校验、导入或切换公司汇报模板（仅允许三段语义槽与字数限制，拒绝脚本、URL 与路径注入）
   company coverage|allow-repo <path>|revoke-repo <path> [--book work] [--period day|week|month] [--json]
@@ -333,24 +333,32 @@ function main() {
 
     if (cmd === 'archive') {
       const sub = positionals[1] || 'list';
+      const archiveDir = flags.dir && flags.dir !== true ? String(flags.dir) : null;
+      if (flags.dir === true) {
+        throw new DaytraceError('ARCHIVE_DIR_REQUIRED', 'Missing value for --dir. Expected a local directory path.', 2);
+      }
       if (sub === 'list') {
         const res = listArchives({
           bookId,
+          archiveDir,
           period: flags.period ? String(flags.period) : null,
         });
         printOutput(res, asJson, (r) => {
+          if (!r.archiveRoot) return '(未指定归档目录，请传 --dir <目录> 查看)';
           if (r.archives.length === 0) return `(尚无个人周期档案，目录: ${r.archiveRoot})`;
-          return r.archives
+          const rows = r.archives
             .map(
               (a) =>
                 `- [${a.period}] ${a.startDay} ~ ${a.endDay} → ${a.relPath} (${a.totalItems} 项${a.handEdited ? ', 已手改' : ''})`
             )
             .join('\n');
+          return `个人档案目录: ${r.archiveRoot}\n${rows}`;
         });
         return;
       }
       const archOpts = {
         bookId,
+        archiveDir,
         period: flags.period ? String(flags.period) : 'week',
         anchorDay: flags.day ? String(flags.day) : null,
         sources: flags.sources ? asList(flags.sources) : null,

@@ -336,10 +336,13 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
       'utf8'
     );
 
+    const archDir = path.join(root, 'archives');
+
     // 1. Preview never leaks private body into JSON
     const prev = previewArchive({
       bookId: 'work',
       dataRoot: root,
+      archiveDir: archDir,
       period: 'week',
       anchorDay: '2026-12-26',
       sources: [],
@@ -354,6 +357,7 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
     const w1 = writeArchive({
       bookId: 'work',
       dataRoot: root,
+      archiveDir: archDir,
       period: 'week',
       anchorDay: '2026-12-26',
       sources: [],
@@ -361,7 +365,7 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
       nowMs,
     });
     assert.equal(w1.status, 'created');
-    const archivePath = path.join(root, 'archives', w1.relPath);
+    const archivePath = path.join(archDir, w1.relPath);
     const content = fs.readFileSync(archivePath, 'utf8');
     assert.match(content, /PRIVATE_REASON_MEMORY_SPIKE_DETAIL/);
     assert.match(content, /提交订单分片导出优化/);
@@ -370,6 +374,7 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
     const w2 = writeArchive({
       bookId: 'work',
       dataRoot: root,
+      archiveDir: archDir,
       period: 'week',
       anchorDay: '2026-12-26',
       sources: [],
@@ -392,6 +397,7 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
     const w3 = writeArchive({
       bookId: 'work',
       dataRoot: root,
+      archiveDir: archDir,
       period: 'week',
       anchorDay: '2026-12-26',
       sources: [],
@@ -404,17 +410,18 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
     // Original hand-edited content is 100% preserved
     assert.match(fs.readFileSync(archivePath, 'utf8'), /我的手工复盘补充/);
     // Candidate contains the new Saturday decision
-    const candContent = fs.readFileSync(path.join(root, 'archives', w3.candidateRelPath), 'utf8');
+    const candContent = fs.readFileSync(path.join(archDir, w3.candidateRelPath), 'utf8');
     assert.match(candContent, /新增一条周六决策记录/);
 
     // 5. listArchives reports handEdited=true; monthly archive writes independently
-    const listed = listArchives({ bookId: 'work', dataRoot: root });
+    const listed = listArchives({ bookId: 'work', dataRoot: root, archiveDir: archDir });
     assert.equal(listed.archives.length, 1);
     assert.equal(listed.archives[0].handEdited, true);
 
     const wMonth = writeArchive({
       bookId: 'work',
       dataRoot: root,
+      archiveDir: archDir,
       period: 'month',
       anchorDay: '2026-12-26',
       sources: [],
@@ -431,6 +438,7 @@ test('archive/1 personal weekly/monthly archive: preserves private notes, stays 
         writeArchive({
           bookId: 'work',
           dataRoot: root,
+          archiveDir: archDir,
           period: 'month',
           anchorDay: '2026-12-26',
           sources: [],
@@ -490,10 +498,12 @@ test('CLI dual-output end-to-end & evals/bench.mjs check --suite dual-v1 passes 
     assert.match(composed.body, /【已验收成果】/);
 
     // Archive CLI write + mode CLI
+    const cliArchDir = path.join(root, 'my-archives');
     const archOut = JSON.parse(
-      runCli(['archive', 'write', '--period', 'week', '--day', '2026-12-26', '--sources', 'none', '--json'], env)
+      runCli(['archive', 'write', '--dir', cliArchDir, '--period', 'week', '--day', '2026-12-26', '--sources', 'none', '--json'], env)
     );
     assert.equal(archOut.status, 'created');
+    assert.equal(fs.existsSync(path.join(archOut.archiveRoot, archOut.relPath)), true);
 
     const safeOut = JSON.parse(runCli(['mode', 'safe', '--json'], env));
     assert.equal(safeOut.safeMode, true);
@@ -840,11 +850,29 @@ test('company/1 & archive/1 boundary guards: empty proposal, risk anchoring, glo
       fs.symlinkSync(outsideDir, workJunction, process.platform === 'win32' ? 'junction' : 'dir');
 
       assert.throws(
-        () => previewArchive({ bookId: 'work', dataRoot: archRoot, period: 'week', anchorDay: '2026-12-26', sources: [], nowMs }),
+        () =>
+          previewArchive({
+            bookId: 'work',
+            dataRoot: archRoot,
+            archiveDir: archivesDir,
+            period: 'week',
+            anchorDay: '2026-12-26',
+            sources: [],
+            nowMs,
+          }),
         /Refusing symlink\/junction/i
       );
       assert.throws(
-        () => writeArchive({ bookId: 'work', dataRoot: archRoot, period: 'week', anchorDay: '2026-12-26', sources: [], nowMs }),
+        () =>
+          writeArchive({
+            bookId: 'work',
+            dataRoot: archRoot,
+            archiveDir: archivesDir,
+            period: 'week',
+            anchorDay: '2026-12-26',
+            sources: [],
+            nowMs,
+          }),
         /Refusing symlink\/junction/i
       );
       // Verify zero side-effect directories were created inside outsideDir!
@@ -1373,6 +1401,65 @@ test('company/1 real-data ergonomics: no DevOps close-note bleed, unrooted/roote
     assert.equal(trigOut.total, 20);
     assert.equal(trigOut.positives, 10);
     assert.equal(trigOut.negatives, 10);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('archive --dir requires explicit destination, blocks cross-platform UNC/file ancestors, and isolates list by root', () => {
+  const root = makeTempDir('daytrace-arch-dir-');
+  const dirA = path.join(root, 'vault-a');
+  const dirB = path.join(root, 'vault-b');
+  const blockingFile = path.join(root, 'not-a-dir.txt');
+  fs.writeFileSync(blockingFile, 'plain file\n', 'utf8');
+  const env = { DAYTRACE_HOME: root };
+
+  try {
+    initBook({ bookId: 'work', dataRoot: root });
+    addNote({
+      bookId: 'work',
+      dataRoot: root,
+      summary: '显式目录归档回归验证',
+      project: 'orders',
+      day: '2026-12-26',
+    });
+
+    // 1. No silent hidden default: missing --dir fails closed on write/preview and returns null root on list
+    assert.throws(
+      () => writeArchive({ bookId: 'work', dataRoot: root, period: 'week', anchorDay: '2026-12-26', runScan: false }),
+      /Archive destination directory is required/i
+    );
+    const emptyList = JSON.parse(runCli(['archive', 'list', '--book', 'work', '--json'], env));
+    assert.equal(emptyList.archiveRoot, null);
+    assert.deepEqual(emptyList.archives, []);
+
+    // 2. Rejects UNC/network paths (cross-platform, before path.resolve) and non-directory ancestors
+    assert.throws(
+      () => writeArchive({ bookId: 'work', dataRoot: root, archiveDir: '\\\\fileserver\\share\\logs', period: 'week', anchorDay: '2026-12-26', runScan: false }),
+      /Network\/UNC paths are not allowed/i
+    );
+    assert.throws(
+      () => writeArchive({ bookId: 'work', dataRoot: root, archiveDir: '//fileserver/share/logs', period: 'week', anchorDay: '2026-12-26', runScan: false }),
+      /Network\/UNC paths are not allowed/i
+    );
+    assert.throws(
+      () => writeArchive({ bookId: 'work', dataRoot: root, archiveDir: path.join(blockingFile, 'child'), period: 'week', anchorDay: '2026-12-26', runScan: false }),
+      /not a directory|not a real local directory/i
+    );
+
+    // 3. Explicit --dir writes cleanly and listArchives isolates entries per target root
+    const resA = JSON.parse(
+      runCli(['archive', 'write', '--dir', dirA, '--book', 'work', '--period', 'week', '--day', '2026-12-26', '--no-scan', '--json'], env)
+    );
+    assert.equal(resA.status, 'created');
+    assert.equal(fs.existsSync(path.join(resA.archiveRoot, resA.relPath)), true);
+
+    const listA = JSON.parse(runCli(['archive', 'list', '--dir', dirA, '--book', 'work', '--json'], env));
+    assert.equal(listA.archives.length, 1);
+    assert.equal(listA.archives[0].exists, true);
+
+    const listB = JSON.parse(runCli(['archive', 'list', '--dir', dirB, '--book', 'work', '--json'], env));
+    assert.equal(listB.archives.length, 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
